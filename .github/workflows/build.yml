@@ -50,7 +50,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Configure
         run: |
-          $system = if ('${{ matrix.name }}' -eq 'xbox') { '-DCMAKE_SYSTEM_NAME=WindowsStore','-DCMAKE_SYSTEM_VERSION=10.0.22621.0',"-DAPPX_VERSION=0.0.${{ github.run_number }}.0" } else { @() }
+          $system = if ('${{ matrix.name }}' -eq 'xbox') { '-DCMAKE_SYSTEM_NAME=WindowsStore','-DCMAKE_SYSTEM_VERSION=10.0.26100.0',"-DAPPX_VERSION=0.0.${{ github.run_number }}.0" } else { @() }
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 @system `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} "-DVCPKG_OVERLAY_TRIPLETS=$PWD/triplets" `
