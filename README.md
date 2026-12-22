@@ -1,7 +1,7 @@
 # OpenNOW Xbox test app
 
 An unofficial GeForce NOW client for Xbox Series X|S in Dev Mode. This first version exists to prove the
-hard parts: sign in, pick a game, and play it at 1080p60 with sound and a controller.
+hard parts: sign in, pick a game, and play it with sound and a controller.
 
 Not affiliated with NVIDIA or Microsoft. It identifies itself to GeForce NOW as a Windows browser, as the other
 OpenNOW clients do, so use it at your own account's risk.
@@ -19,9 +19,27 @@ OpenNOW clients do, so use it at your own account's risk.
 | --- | --- |
 | A | Sign in, play the selected game |
 | B | Cancel the queue, leave an error |
+| Menu (library) | Settings |
 | LB / RB | Previous / next library page |
 | Hold View + Menu | Leave the game and end the cloud session |
 | Hold View (library) | Sign out |
+
+## Settings
+
+Changes are saved at once and used by the next game you start.
+
+| Setting | Values |
+| --- | --- |
+| Preset | Most compatible, Balanced, Best. Series S: 1080p60, 1080p120, 1440p60. Series X: 1080p60, 1440p60, 1440p120 |
+| Resolution | 720p, 1080p, 1440p |
+| Frame rate | 30, 60, 120 FPS |
+| Maximum bitrate | 5 to 100 Mb/s |
+| Video codec | Automatic, H.264 (up to 1080p60), HEVC |
+| Data center | Automatic, or any NVIDIA offers your account, with measured delay |
+| Also | Stick dead zone, vibration, stream statistics |
+
+Only choices that the console, display and GeForce NOW plan allow can be selected. The presets are starting points
+that have not been measured on hardware yet. 120 FPS asks the console for a 120 Hz mode while a game is on screen.
 
 **Logs:** in Device Portal, open File Explorer > LocalAppData > OpenNOW.Xbox.Test > LocalState > `opennow.log`.
 `opennow.log.prev` is the run before. Logs leave out tokens, session IDs and addresses.
@@ -38,6 +56,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVCPKG_TARGET_TRIPLET=a
 cmake --build build && build/core-test
 build/opennow-cli                        # sign in, then list your library
 build/opennow-cli --game 0 --seconds 30  # stream one game to state/video.h264
+build/opennow-cli --regions              # data centers and their delay
+build/opennow-cli --height 1440 --fps 120 --mbps 75   # remembered for the next game
 ffplay state/video.h264
 ```
 
@@ -56,7 +76,8 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 
 ## Known limits
 
-- H.264 1080p60 SDR and stereo only. No HEVC, HDR, 4K, keyboard, mouse, search or box art.
+- Up to 1440p120 SDR, stereo. 4K and HDR need NVIDIA's native protocol, which is not ported yet.
+- No keyboard, mouse, search or box art.
 - One controller.
 - Plans whose queue shows ads cannot start a game, because the app does not play them.
 - A cloud session is ended when you leave a game, or on the next start if the app was killed first. The app never

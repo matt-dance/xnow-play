@@ -6,6 +6,7 @@
 #include "gfn.hpp"
 #include "input/gamepad.hpp"
 #include "input/rumble.hpp"
+#include "preferences.hpp"
 #include "stream/media.hpp"
 #include <atomic>
 #include <memory>
@@ -27,11 +28,14 @@ struct Snapshot {
     std::string title;                   // launching, streaming
     int queuePosition=-1;
     std::string stats;                   // streaming
+    int streamHeight=0,streamFps=0;      // what NVIDIA accepted
     bool inputReady=false,signedIn=false;
+    Preferences preferences;Limits limits;    // the plan inside limits is empty until NVIDIA reports it
+    std::vector<Region> regions;bool measuring=false;
 };
 class App {
 public:
-    App(VideoSink&,AudioSink&,const StreamSettings&);
+    App(VideoSink&,AudioSink&,const Device&);
     ~App();                              // same as shutdown()
     App(const App&)=delete;
     App& operator=(const App&)=delete;
@@ -41,6 +45,8 @@ public:
     void signOut();
     void launch(unsigned index);
     void page(int direction);
+    void setPreferences(const Preferences&); // saved at once; picture settings apply to the next game
+    void measureRegions();               // refreshes the data centers and their delay, up to 12 seconds
     void back();                         // leave the queue, the stream or an error
     void input(const GamepadState&) noexcept;
     std::optional<Rumble> takeRumble();

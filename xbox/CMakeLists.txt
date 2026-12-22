@@ -7,7 +7,7 @@ configure_file(Package.appxmanifest.in ${CMAKE_CURRENT_BINARY_DIR}/Package.appxm
 file(GLOB LOGOS CONFIGURE_DEPENDS Assets/*.png)
 set(CERTIFICATES ${CMAKE_SOURCE_DIR}/core/assets/cacert.pem)
 
-add_executable(OpenNOWXbox WIN32 main.cpp renderer.cpp video_decoder.cpp audio_output.cpp
+add_executable(OpenNOWXbox WIN32 main.cpp console.cpp renderer.cpp video_decoder.cpp audio_output.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/Package.appxmanifest ${LOGOS} ${CERTIFICATES})
 set_source_files_properties(${LOGOS} PROPERTIES VS_DEPLOYMENT_CONTENT 1 VS_DEPLOYMENT_LOCATION Assets)
 set_source_files_properties(${CERTIFICATES} PROPERTIES VS_DEPLOYMENT_CONTENT 1 VS_DEPLOYMENT_LOCATION "")

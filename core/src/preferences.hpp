@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// User settings: what can be chosen, what a console, display and plan allow, and how it is saved.
+#pragma once
+#include "region.hpp"
+#include "stream/stream_settings.hpp"
+#include "subscription.hpp"
+#include <string>
+#include <utility>
+#include <vector>
+namespace opennow {
+enum class Console { seriesS, seriesX, other };
+struct Device { Console console=Console::other; bool display120=true; };
+// automatic: H.264 up to 1080p60, HEVC above it.
+enum class CodecChoice { automatic, h264, hevc };
+struct Preferences {
+    int height=1080,fps=60,mbps=30;
+    CodecChoice codec=CodecChoice::automatic;
+    std::string region;                       // empty: NVIDIA chooses
+    int deadzone=8;                           // percent
+    bool vibration=true,stats=true;
+    bool operator==(const Preferences&) const=default;
+};
+struct Region { std::string name; unsigned latencyMs=0; bool operator==(const Region&) const=default; };
+// Everything a choice depends on.
+struct Limits { Device device; Subscription plan; };
+enum class Preset { compatible, balanced, best, custom };
+enum class Setting { preset, resolution, frameRate, bitrate, codec, region, deadzone, vibration, stats, count };
+
+int widthFor(int height) noexcept;
+bool usesHevc(const Preferences&) noexcept;
+// Null when the combination can be requested, otherwise why not.
+const char* unavailable(const Preferences&,const Limits&) noexcept;
+Preferences presetFor(Preset,const Limits&,const Preferences& keep);
+Preset currentPreset(const Preferences&,const Limits&);
+// Moves one setting to its next (+1) or previous (-1) allowed value. The setting just changed wins: others
+// adapt to it. For example, 120 FPS with H.264 chosen moves the codec back to automatic.
+void change(Preferences&,Setting,int direction,const Limits&,const std::vector<Region>&);
+// Brings any combination (a file from another console, a changed plan) within the limits.
+void constrain(Preferences&,const Limits&);
+StreamSettings streamSettings(const Preferences&) noexcept;
+struct SettingRow { std::string name,value; bool operator==(const SettingRow&) const=default; };
+std::vector<SettingRow> settingRows(const Preferences&,const Limits&,const std::vector<Region>&);
+// One line on what the selected setting does or why it is limited.
+std::string settingHelp(Setting,const Preferences&,const Limits&);
+const char* consoleName(Console) noexcept;
+Preferences loadPreferences(const char* path,const Limits&);
+bool savePreferences(const char* path,const Preferences&) noexcept;
+}

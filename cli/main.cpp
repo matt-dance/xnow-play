@@ -22,15 +22,15 @@ namespace {
 volatile std::sig_atomic_t interrupted=0;
 class FileVideo final:public VideoSink {
 public:
-    explicit FileVideo(std::string path):path_(std::move(path)){}
-    bool open(const StreamSettings& s) override {settings_=s;file_=std::fopen(path_.c_str(),"wb");return file_!=nullptr;}
+    explicit FileVideo(std::string root):root_(std::move(root)){}
+    bool open(const StreamSettings& s) override {settings_=s;const auto path_=root_+(s.codec()==VideoCodec::hevc?"/video.hevc":"/video.h264");file_=std::fopen(path_.c_str(),"wb");return file_!=nullptr;}
     DecodeResult decode(const std::uint8_t* d,std::size_t n) override {
         return {std::fwrite(d,1,n,file_)==n,1,settings_.width,settings_.height,0};
     }
     void flush() override {}
     void close() override {if(file_)std::fclose(file_);file_=nullptr;}
 private:
-    std::string path_;std::FILE* file_=nullptr;StreamSettings settings_;
+    std::string root_;std::FILE* file_=nullptr;StreamSettings settings_;
 };
 class FileAudio final:public AudioSink {
 public:
@@ -58,13 +58,15 @@ void printQr(const std::string& text) {
 }
 }
 int main(int argc,char** argv) {
-    int seconds=30,choice=-1;std::string root="state";
+    int seconds=30,choice=-1;std::string root="state";bool listRegions=false;std::vector<std::pair<std::string,std::string>> changes;
     for(int i=1;i<argc;++i) {
         const std::string a=argv[i];
         if(a=="--seconds"&&i+1<argc)seconds=std::atoi(argv[++i]);
         else if(a=="--game"&&i+1<argc)choice=std::atoi(argv[++i]);
         else if(a=="--state"&&i+1<argc)root=argv[++i];
-        else {std::cout<<"usage: opennow-cli [--game N] [--seconds N] [--state DIR]\nRun from the repository root. Lists your library, or streams game N for a while to DIR/video.h264.\n";return a=="--help"?0:2;}
+        else if(a=="--regions")listRegions=true;
+        else if((a=="--height"||a=="--fps"||a=="--mbps"||a=="--codec"||a=="--region"||a=="--console")&&i+1<argc)changes.emplace_back(a,argv[++i]);
+        else {std::cout<<"usage: opennow-cli [--game N] [--seconds N] [--state DIR] [--regions]\n       [--height 720|1080|1440] [--fps 30|60|120] [--mbps 5-100] [--codec auto|h264|hevc] [--region NAME|auto] [--console s|x]\nSettings are remembered. Run from the repository root. Lists your library, or streams game N for a while to DIR/video.h264 or .hevc.\n";return a=="--help"?0:2;}
     }
     std::filesystem::create_directories(root);
 #ifndef _WIN32
@@ -72,10 +74,23 @@ int main(int argc,char** argv) {
 #endif
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("opennow.log",1);
     std::signal(SIGINT,[](int){interrupted=1;});
-    FileVideo video(root+"/video.h264");FileAudio audio(root+"/audio.pcm");
-    StreamSettings settings=settingsFor(StreamProfile::native_1080);settings.bitrate_kbps=30000;
-    App app(video,audio,settings);app.start();
-    std::string code,message;bool asked=false,launched=false;int result=0;
+    FileVideo video(root);FileAudio audio(root+"/audio.pcm");
+    Device console;for(const auto& [key,value]:changes)if(key=="--console")console.console=value=="s"?Console::seriesS:Console::seriesX;
+    App app(video,audio,console);
+    if(!changes.empty()) {
+        auto p=app.snapshot().preferences;
+        for(const auto& [key,value]:changes) {
+            if(key=="--height")p.height=std::atoi(value.c_str());
+            if(key=="--fps")p.fps=std::atoi(value.c_str());
+            if(key=="--mbps")p.mbps=std::atoi(value.c_str());
+            if(key=="--codec")p.codec=value=="h264"?CodecChoice::h264:value=="hevc"?CodecChoice::hevc:CodecChoice::automatic;
+            if(key=="--region")p.region=value=="auto"?"":value;
+        }
+        if(const char* why=unavailable(p,app.snapshot().limits)){std::cout<<why<<"\n";return 2;}
+        app.setPreferences(p);
+    }
+    app.start();
+    std::string code,message;bool asked=false,launched=false,measured=false;int result=0,planWait=0;
     auto streamEnd=std::chrono::steady_clock::time_point::max();
     while(!interrupted) {
         const auto s=app.snapshot();
@@ -85,7 +100,15 @@ int main(int argc,char** argv) {
             else if(!s.code.empty()&&s.code!=code){code=s.code;printQr(s.qrUrl);std::cout<<"Or open "<<s.url<<" and enter "<<code<<std::endl;}
             else if(s.code.empty()&&!code.empty()){result=1;break;}
         } else if(s.screen==Screen::error){std::cout<<"FAILED: "<<s.message<<std::endl;result=1;break;}
-        else if(s.screen==Screen::library&&!launched) {
+        else if(s.screen==Screen::library&&!launched&&(!s.limits.plan.loaded&&planWait++<250)){} // up to 5 s for the plan
+        else if(s.screen==Screen::library&&listRegions) {
+            if(!measured){measured=true;std::cout<<"Measuring data centers..."<<std::endl;app.measureRegions();std::this_thread::sleep_for(std::chrono::milliseconds(200));continue;}
+            if(s.measuring)continue;
+            for(const auto& r:s.regions)std::cout<<(r.latencyMs?std::to_string(r.latencyMs)+" ms":std::string("-"))<<"\t"<<r.name<<"\n";
+            break;
+        } else if(s.screen==Screen::library&&!launched) {
+            std::cout<<"Plan: "<<(s.limits.plan.loaded?s.limits.plan.tier:"unknown")<<"\n";
+            for(const auto& row:settingRows(s.preferences,s.limits,s.regions))std::cout<<"  "<<row.name<<": "<<row.value<<"\n";
             for(std::size_t i=0;i<s.games.size();++i)std::cout<<i<<"  "<<s.games[i].title<<"  ["<<s.games[i].store<<"]\n";
             if(choice<0)break;
             if(static_cast<std::size_t>(choice)>=s.games.size()){std::cout<<"No game "<<choice<<"\n";result=2;break;}

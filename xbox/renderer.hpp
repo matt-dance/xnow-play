@@ -8,19 +8,22 @@
 #include <string>
 #include <winrt/base.h>
 struct AVFrame;class VideoDecoder;
-// Fixed 1920x1080 back buffer; the console scales it. UI thread only.
+// The back buffer matches the display (up to 4K); the interface is laid out on a 1920x1080 grid and scaled.
+// UI thread only.
+struct SettingsPage { bool open=false; unsigned row=0; };
 class Renderer {
 public:
     Renderer();
     ~Renderer();
-    void attach(IUnknown* coreWindow);
+    void attach(IUnknown* coreWindow,unsigned width,unsigned height);
     const winrt::com_ptr<ID3D11Device>& device() const noexcept {return device_;}
     // Returns true when a new video picture was shown.
-    bool draw(const opennow::Snapshot&,unsigned selected,VideoDecoder&);
+    bool draw(const opennow::Snapshot&,unsigned selected,const SettingsPage&,VideoDecoder&);
     void trim() noexcept;
 private:
     bool drawVideo(VideoDecoder&);
-    void drawInterface(const opennow::Snapshot&,unsigned selected);
+    void drawInterface(const opennow::Snapshot&,unsigned selected,const SettingsPage&);
+    void drawSettings(const opennow::Snapshot&,unsigned row);
     void text(std::string_view,float x,float y,float width,IDWriteTextFormat*,float r,float g,float b,float a=1);
     void rectangle(float x,float y,float w,float h,float r,float g,float b,float a=1);
     void qr(const std::string&,float x,float y,float size);
@@ -31,5 +34,6 @@ private:
     winrt::com_ptr<ID3D11Buffer> constants_;winrt::com_ptr<ID3D11SamplerState> sampler_;
     winrt::com_ptr<ID2D1DeviceContext> d2d_;winrt::com_ptr<ID2D1Bitmap1> canvas_;winrt::com_ptr<ID2D1SolidColorBrush> brush_;
     winrt::com_ptr<IDWriteFactory> write_;winrt::com_ptr<IDWriteTextFormat> large_,normal_,small_,item_;
+    float width_=1920,height_=1080;
     AVFrame* current_=nullptr;bool viewFailed_=false;
 };

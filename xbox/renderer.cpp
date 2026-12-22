@@ -15,13 +15,15 @@ extern "C" {
 }
 using winrt::check_hresult;using winrt::com_ptr;
 namespace {
-constexpr float W=1920,H=1080;
+constexpr float H=1080; // interface grid height
 struct Constants {float r[4],g[4],b[4],uvScale[2],chromaMax[2];};
 static_assert(sizeof(Constants)==64);
 Constants conversion(const AVFrame& frame,const D3D11_TEXTURE2D_DESC& surface) {
     const bool sd=frame.colorspace==AVCOL_SPC_BT470BG||frame.colorspace==AVCOL_SPC_SMPTE170M,full=frame.color_range==AVCOL_RANGE_JPEG;
     const float kr=sd?0.299f:0.2126f,kb=sd?0.114f:0.0722f,kg=1-kr-kb;
-    const float y=full?1.f:255.f/219,c=full?1.f:255.f/224,y0=full?0.f:16.f/255,c0=128.f/255;
+    // P010 keeps 10-bit samples in the high bits of 16, so its code points sit at n*64/65535, not n/255.
+    const bool ten=surface.Format==DXGI_FORMAT_P010;const float unit=ten?64.f/65535:1.f/255,scale=ten?4.f:1.f,top=ten?1023.f:255.f;
+    const float y=1/(unit*(full?top:219*scale)),c=1/(unit*(full?top:224*scale)),y0=full?0.f:16*scale*unit,c0=128*scale*unit;
     const float rv=2*(1-kr)*c,bu=2*(1-kb)*c,gu=-2*(1-kb)*kb/kg*c,gv=-2*(1-kr)*kr/kg*c;
     Constants k{{y,0,rv,-y*y0-rv*c0},{y,gu,gv,-y*y0-(gu+gv)*c0},{y,bu,0,-y*y0-bu*c0},{},{}};
     k.uvScale[0]=static_cast<float>(frame.width)/surface.Width;k.uvScale[1]=static_cast<float>(frame.height)/surface.Height;
@@ -60,11 +62,12 @@ com_ptr<IDWriteTextFormat> Renderer::format(float size,bool bold) {
         DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"en-US",f.put()));
     return f;
 }
-void Renderer::attach(IUnknown* window) {
+void Renderer::attach(IUnknown* window,unsigned width,unsigned height) {
+    width_=static_cast<float>(width);height_=static_cast<float>(height);
     const auto dxgi=device_.as<IDXGIDevice1>();com_ptr<IDXGIAdapter> adapter;com_ptr<IDXGIFactory2> factory;
     check_hresult(dxgi->GetAdapter(adapter.put()));check_hresult(adapter->GetParent(__uuidof(IDXGIFactory2),factory.put_void()));
     DXGI_SWAP_CHAIN_DESC1 desc{};
-    desc.Width=static_cast<UINT>(W);desc.Height=static_cast<UINT>(H);desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
+    desc.Width=width;desc.Height=height;desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
     desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;desc.BufferCount=3;desc.Scaling=DXGI_SCALING_STRETCH;
     desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;desc.AlphaMode=DXGI_ALPHA_MODE_IGNORE;
     check_hresult(factory->CreateSwapChainForCoreWindow(device_.get(),window,&desc,nullptr,swapChain_.put()));
@@ -75,7 +78,7 @@ void Renderer::attach(IUnknown* window) {
         D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,nullptr};
     check_hresult(d2d_->CreateBitmapFromDxgiSurface(back.as<IDXGISurface>().get(),&properties,canvas_.put()));
 }
-bool Renderer::draw(const opennow::Snapshot& view,unsigned selected,VideoDecoder& decoder) {
+bool Renderer::draw(const opennow::Snapshot& view,unsigned selected,const SettingsPage& settings,VideoDecoder& decoder) {
     const bool streaming=view.screen==opennow::Screen::streaming;
     const float background[4]={streaming?0.f:.055f,streaming?0.f:.06f,streaming?0.f:.075f,1};
     auto* target=target_.get();
@@ -84,7 +87,8 @@ bool Renderer::draw(const opennow::Snapshot& view,unsigned selected,VideoDecoder
     if(streaming)fresh=drawVideo(decoder);else av_frame_free(&current_);
     context_->OMSetRenderTargets(0,nullptr,nullptr);
     d2d_->SetTarget(canvas_.get());d2d_->BeginDraw();
-    drawInterface(view,selected);
+    d2d_->SetTransform(D2D1_MATRIX_3X2_F{{{width_/1920,0,0,height_/H,0,0}}});
+    drawInterface(view,selected,settings);
     const HRESULT drawn=d2d_->EndDraw();d2d_->SetTarget(nullptr);
     check_hresult(drawn);check_hresult(swapChain_->Present(1,0));
     return fresh;
@@ -108,8 +112,8 @@ bool Renderer::drawVideo(VideoDecoder& decoder) {
         return false;
     }
     const auto constants=conversion(*current_,surface);context_->UpdateSubresource(constants_.get(),0,nullptr,&constants,0,0);
-    const float scale=std::min(W/current_->width,H/current_->height),w=current_->width*scale,h=current_->height*scale;
-    const D3D11_VIEWPORT viewport{(W-w)/2,(H-h)/2,w,h,0,1};
+    const float scale=std::min(width_/current_->width,height_/current_->height),w=current_->width*scale,h=current_->height*scale;
+    const D3D11_VIEWPORT viewport{(width_-w)/2,(height_-h)/2,w,h,0,1};
     ID3D11ShaderResourceView* resources[]={planes[0].get(),planes[1].get()};auto* buffer=constants_.get();auto* sampler=sampler_.get();
     // Direct2D shares this context and leaves its own state behind, so set everything.
     context_->RSSetViewports(1,&viewport);context_->RSSetState(nullptr);context_->OMSetBlendState(nullptr,nullptr,0xffffffff);
@@ -138,10 +142,31 @@ void Renderer::qr(const std::string& value,float x,float y,float size) {
     rectangle(x,y,edge,edge,1,1,1);
     for(int j=0;j<n;++j)for(int i=0;i<n;++i)if(qrcodegen_getModule(code.data(),i,j))rectangle(x+(i+4)*cell,y+(j+4)*cell,cell,cell,0,0,0);
 }
-void Renderer::drawInterface(const opennow::Snapshot& v,unsigned selected) {
+void Renderer::drawSettings(const opennow::Snapshot& v,unsigned row) {
+    text("Settings",96,64,1200,large_.get(),1,1,1);
+    std::string plan=opennow::consoleName(v.limits.device.console);
+    if(v.limits.plan.loaded) {
+        plan+=std::string("     ")+v.limits.plan.tier+" plan";
+        if(v.limits.plan.remainingMinutes>=0)plan+=", "+std::to_string(v.limits.plan.remainingMinutes/60)+" h left";
+    }
+    text(plan,960,84,864,small_.get(),.6f,.63f,.7f);
+    const auto rows=opennow::settingRows(v.preferences,v.limits,v.regions);
+    for(unsigned i=0;i<rows.size();++i) {
+        const float y=180+i*74.f;
+        if(i==row)rectangle(80,y-8,1744,62,.2f,.45f,.12f);
+        text(rows[i].name,104,y,600,item_.get(),1,1,1);
+        text((i==row?"<  ":"")+rows[i].value+(i==row?"  >":""),760,y,1040,item_.get(),i==row?1.f:.8f,1,i==row?1.f:.8f);
+    }
+    const auto help=v.measuring?"Measuring the delay to each data center...":opennow::settingHelp(static_cast<opennow::Setting>(row),v.preferences,v.limits);
+    text(help,104,872,1700,small_.get(),.85f,.87f,.9f);
+    text("Changes are saved now and used by the next game you start.",104,908,1700,small_.get(),.6f,.63f,.7f);
+    text("Left / Right  Change     X  Measure data centers     B  Done",96,980,1700,normal_.get(),.6f,.63f,.7f);
+}
+void Renderer::drawInterface(const opennow::Snapshot& v,unsigned selected,const SettingsPage& settings) {
     using opennow::Screen;
+    if(v.screen==Screen::library&&settings.open){drawSettings(v,settings.row);return;}
     if(v.screen==Screen::streaming) {
-        rectangle(48,32,1500,38,0,0,0,.55f);text(v.stats,60,34,1480,small_.get(),.8f,1,.8f);
+        if(v.preferences.stats){rectangle(48,32,1500,38,0,0,0,.55f);text(v.stats,60,34,1480,small_.get(),.8f,1,.8f);}
         if(!v.inputReady)text("Connecting controller...",60,76,800,small_.get(),1,.85f,.4f);
         return;
     }
@@ -168,7 +193,7 @@ void Renderer::drawInterface(const opennow::Snapshot& v,unsigned selected) {
         }
         text(std::to_string(v.games.empty()?0:selected+1)+" / "+std::to_string(v.games.size()),1500,56,340,small_.get(),.6f,.63f,.7f);
         text("Page "+std::to_string(v.page+1)+(v.hasNext?"  (more: RB)":""),1500,84,340,small_.get(),.6f,.63f,.7f);
-        help="A  Play     LB / RB  Page     Hold View  Sign out";break;
+        help="A  Play     Menu  Settings     LB / RB  Page     Hold View  Sign out";break;
     case Screen::launching:
         text(v.title,96,300,1700,large_.get(),1,1,1);text(v.message,96,390,1700,normal_.get(),.85f,.87f,.9f);help="B  Cancel";break;
     case Screen::error:

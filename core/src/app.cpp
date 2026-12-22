@@ -23,18 +23,21 @@ std::string newDeviceId() {
 }
 }
 struct App::Worker {
-    enum class Kind {signIn,signOut,launch,page,back};
+    enum class Kind {signIn,signOut,launch,page,back,preferences,measure};
     struct Command {Kind kind;int value=0;};
-    Worker(VideoSink& v,AudioSink& a,const StreamSettings& s):settings(s),media(v,a),stream(media),
-        login(Http::request,&http,opennow_storage_file("account.bin")),cloud(Http::request,&http,Http::allowCloudEndpoint) {}
-    const StreamSettings settings;
+    Worker(VideoSink& v,AudioSink& a,const Device& d):media(v,a),stream(media),
+        login(Http::request,&http,opennow_storage_file("account.bin")),cloud(Http::request,&http,Http::allowCloudEndpoint) {
+        limits.device=d;preferences=loadPreferences(opennow_storage_file("settings.txt"),limits);
+        view.preferences=wanted=preferences;view.limits=limits;
+    }
     Http http,refreshHttp;
     Media media;Stream stream;Login login;Cloud cloud;
     char device[37]{};
     std::thread thread;std::atomic_bool quit{false};
     mutable std::mutex lock; // guards the fields down to `rumble`
-    Snapshot view;std::deque<Command> commands;GamepadState pad;std::optional<Rumble> rumble;
+    Snapshot view;Preferences wanted;std::deque<Command> commands;GamepadState pad;std::optional<Rumble> rumble;
     // Worker thread only.
+    Preferences preferences;Limits limits;std::uint64_t planDue=0;
     std::string failure;bool libraryLoaded=false,recorded=false,cleanupPending=false;
     std::uint64_t nextStats=0,nextCleanup=0;unsigned lastFrames=0,lastBytes=0,lastShown=0;std::string stats;
 
@@ -42,10 +45,18 @@ struct App::Worker {
     void show(Screen screen,const char* message) {std::lock_guard g(lock);view.screen=screen;view.message=message;}
     void loadLibrary(unsigned page,int direction) {
         show(Screen::loading,"Loading your library...");
+        cloud.selectRegion(preferences.region.c_str());
         cloud.loadPage(CatalogSource::library,page,login.cloudToken(),device,direction);
         libraryLoaded=true;
         if(cloud.library().state!=CloudState::catalog)
             failure=*cloud.library().message?cloud.library().message:"Could not load your GeForce NOW library";
+    }
+    void loadPlan(std::uint64_t now) {
+        Subscription plan;
+        if(cloud.fetchSubscription(login.cloudToken(),device,login.userId(),plan)) {
+            const bool first=!limits.plan.loaded;limits.plan=plan;planDue=now+600000000;
+            if(first){char note[96];const auto most=subscriptionMaximum(plan);std::snprintf(note,sizeof(note),"PLAN tier=%s most=%dx%d@%d profiles=%u",plan.tier,most.width,most.height,most.fps,plan.profileCount);opennow_media_note(note);}
+        } else planDue=now+60000000;
     }
     bool record() {
         const auto& s=cloud.session();if(!*s.id)return false;
@@ -81,13 +92,16 @@ struct App::Worker {
         case Kind::signOut:
             stream.stop();
             if(!endSession()){failure="Could not end the cloud session, so you are still signed in. Try again";return;}
-            login.cancel();cloud.reset();libraryLoaded=false;failure.clear();break;
+            login.cancel();cloud.reset();libraryLoaded=false;limits.plan={};planDue=0;failure.clear();break;
         case Kind::launch:
             if(authenticated&&idle&&failure.empty()&&c.value>=0&&static_cast<unsigned>(c.value)<cloud.library().count) {
                 show(Screen::launching,"Starting...");
                 {std::lock_guard g(lock);view.title=cloud.library().games[c.value].title;}
-                opennow_media_note("LAUNCH requested");
-                cloud.launchEntry(CatalogSource::library,static_cast<unsigned>(c.value),login.cloudToken(),device,now,settings,2);
+                // The saved choice stays as it is; only what NVIDIA is asked for is brought within the limits.
+                Preferences use=preferences;constrain(use,limits);
+                char note[128];std::snprintf(note,sizeof(note),"LAUNCH requested %dp%d %s %d Mb/s region=%s",use.height,use.fps,usesHevc(use)?"HEVC":"H.264",use.mbps,use.region.empty()?"auto":"manual");
+                opennow_media_note(note);cloud.selectRegion(use.region.c_str());
+                cloud.launchEntry(CatalogSource::library,static_cast<unsigned>(c.value),login.cloudToken(),device,now,streamSettings(use),2);
             }
             break;
         case Kind::page:
@@ -95,6 +109,19 @@ struct App::Worker {
                 const auto& l=cloud.library();
                 if(c.value>0?l.hasNext:l.page>0)loadLibrary(c.value>0?l.page+1:l.page-1,c.value);
             }
+            break;
+        case Kind::preferences: {
+            Preferences next;{std::lock_guard g(lock);next=wanted;}
+            if(next==preferences)break;
+            preferences=next;
+            if(!savePreferences(opennow_storage_file("settings.txt"),preferences))opennow_media_note("SETTINGS could not be saved");
+            break;
+        }
+        case Kind::measure:
+            if(!authenticated||!idle||!failure.empty())break;
+            {std::lock_guard g(lock);view.measuring=true;}
+            if(cloud.refreshRegions(login.cloudToken(),device)||cloud.network().count)cloud.measureRegions(login.cloudToken(),device);
+            {std::lock_guard g(lock);view.measuring=false;}
             break;
         case Kind::back:
             failure.clear();stream.stop();
@@ -115,6 +142,7 @@ struct App::Worker {
         if(login.view().state==State::authenticated) {
             if(!libraryLoaded){if(!*cloud.session().id)endLeftover();if(!cleanupPending)loadLibrary(0,1);}
             else if(cleanupPending&&now>=nextCleanup&&!stream.active()&&endSession())failure.clear();
+            if(libraryLoaded&&!*cloud.session().id&&now>=planDue)loadPlan(now);
             cloud.tick(login.cloudToken(),device,now/1000000);
             if(*cloud.session().id&&!recorded&&!cleanupPending) {
                 recorded=true;
@@ -165,6 +193,9 @@ struct App::Worker {
             view.games.clear();return;
         }
         view.code.clear();view.url.clear();view.qrUrl.clear();
+        view.limits=limits;view.streamHeight=cloud.session().settings.height;view.streamFps=cloud.session().settings.fps;
+        const auto& network=cloud.network();view.regions.resize(network.count);
+        for(unsigned i=0;i<network.count;++i)view.regions[i]={network.names[i],network.latencyMs[i]};
         if(!failure.empty()){view.screen=Screen::error;view.message=failure;return;}
         if(cleanupPending){view.screen=Screen::loading;view.message="Ending the previous cloud session...";return;}
         if(stream.active()){view.screen=media.frames?Screen::streaming:Screen::launching;view.message=stream.status();return;}
@@ -190,7 +221,7 @@ struct App::Worker {
         if(*cloud.session().id)endSession();
     }
 };
-App::App(VideoSink& v,AudioSink& a,const StreamSettings& s):worker_(std::make_unique<Worker>(v,a,s)) {}
+App::App(VideoSink& v,AudioSink& a,const Device& d):worker_(std::make_unique<Worker>(v,a,d)) {}
 App::~App() {shutdown();}
 void App::start() {worker_->thread=std::thread([w=worker_.get()]{w->run();});}
 Snapshot App::snapshot() const {std::lock_guard g(worker_->lock);return worker_->view;}
@@ -198,6 +229,12 @@ void App::signIn() {worker_->post(Worker::Kind::signIn);}
 void App::signOut() {worker_->post(Worker::Kind::signOut);}
 void App::launch(unsigned i) {worker_->post(Worker::Kind::launch,static_cast<int>(i));}
 void App::page(int d) {worker_->post(Worker::Kind::page,d);}
+void App::measureRegions() {worker_->post(Worker::Kind::measure);}
+void App::setPreferences(const Preferences& p) {
+    std::lock_guard g(worker_->lock);auto& w=*worker_;
+    w.view.preferences=w.wanted=p; // shown at once, saved by the worker
+    if(w.commands.empty()||w.commands.back().kind!=Worker::Kind::preferences)w.commands.push_back({Worker::Kind::preferences,0});
+}
 void App::back() {worker_->post(Worker::Kind::back);}
 void App::input(const GamepadState& s) noexcept {std::lock_guard g(worker_->lock);worker_->pad=s;}
 std::optional<Rumble> App::takeRumble() {std::lock_guard g(worker_->lock);auto r=worker_->rumble;worker_->rumble.reset();return r;}

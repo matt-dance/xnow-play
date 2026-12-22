@@ -16,7 +16,7 @@ file(GLOB PEER_SOURCES CONFIGURE_DEPENDS core/libpeer/*.c)
 add_library(core STATIC
     ${PEER_SOURCES}
     core/src/vendor/cJSON.c core/src/vendor/qrcodegen.c
-    core/src/app.cpp core/src/cloud.cpp core/src/gfn.cpp core/src/http.cpp core/src/platform.cpp
+    core/src/app.cpp core/src/cloud.cpp core/src/gfn.cpp core/src/http.cpp core/src/platform.cpp core/src/preferences.cpp
     core/src/random.cpp core/src/secure_store.cpp
     core/src/stream/audio_receiver.cpp core/src/stream/media.cpp core/src/stream/nvst_sdp.cpp
     core/src/stream/sdp.cpp core/src/stream/stream.cpp core/src/stream/WebSocketClient.cpp)

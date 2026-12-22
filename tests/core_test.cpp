@@ -90,16 +90,52 @@ void sockets() {
     peer_connection_destroy(pc);peer_deinit();
 }
 void lifecycle() {
-    FakeVideo video;FakeAudio audio;App app(video,audio,settingsFor(StreamProfile::native_1080));
+    FakeVideo video;FakeAudio audio;App app(video,audio,Device{});
     app.start();CHECK(eventually([&]{return app.snapshot().screen==Screen::signIn;}));
     app.back();app.launch(0);app.page(1); // harmless while signed out
     app.shutdown();app.shutdown();
 }
 }
+void preferences(const std::string& root) {
+    const auto profile=[](std::initializer_list<Subscription::Profile> list){Subscription s;s.loaded=true;for(auto p:list)s.profiles[s.profileCount++]=p;return s;};
+    const Limits s{{Console::seriesS,true},{}},x{{Console::seriesX,true},{}},sixty{{Console::seriesX,false},{}};
+    const Limits basic{{Console::seriesX,true},profile({{1920,1080,60}})};
+    const Preferences first;
+    CHECK(!usesHevc(first)&&!unavailable(first,s)&&currentPreset(first,s)==Preset::compatible); // the proven stream is the default
+    const auto bestS=presetFor(Preset::best,s,first),bestX=presetFor(Preset::best,x,first);
+    CHECK(bestS.height==1440&&bestS.fps==60&&bestX.height==1440&&bestX.fps==120&&bestX.mbps==75&&usesHevc(bestS)&&usesHevc(bestX));
+    CHECK(presetFor(Preset::best,sixty,first).fps==60&&presetFor(Preset::best,basic,first).height==1080);
+    // The setting just changed wins.
+    Preferences p;p.codec=CodecChoice::h264;change(p,Setting::frameRate,1,s,{});CHECK(p.fps==120&&p.codec==CodecChoice::automatic&&usesHevc(p));
+    p=bestX;p.codec=CodecChoice::automatic;change(p,Setting::codec,1,x,{});CHECK(p.codec==CodecChoice::h264&&p.height==1080&&p.fps==60);
+    p=first;change(p,Setting::frameRate,1,sixty,{});CHECK(p.fps==60);
+    p=first;change(p,Setting::resolution,1,basic,{});CHECK(p.height==1080);
+    // A plan with 120 FPS only at 1080p.
+    const Limits mixed{{Console::seriesX,true},profile({{2560,1440,60},{1920,1080,120}})};
+    p=first;p.height=1440;change(p,Setting::frameRate,1,mixed,{});CHECK(p.fps==120&&p.height==1080);
+    change(p,Setting::resolution,1,mixed,{});CHECK(p.height==1440&&p.fps==60);
+    // Every reachable combination can be requested, on every console, display and plan.
+    for(const auto* limits:{&s,&x,&sixty,&basic,&mixed})for(unsigned seed=1;seed<4000;++seed) {
+        static Preferences walk;if(seed==1){walk=first;constrain(walk,*limits);}
+        const unsigned r=seed*2654435761u;change(walk,static_cast<Setting>((r>>8)%static_cast<unsigned>(Setting::count)),(r>>20)&1?1:-1,*limits,{{"France 1",9}});
+        CHECK(!unavailable(walk,*limits)&&validateSettings(streamSettings(walk))==SettingsError::none);
+    }
+    const std::vector<Region> regions{{"France 1",9},{"US West",0}};
+    p=first;change(p,Setting::region,1,s,regions);CHECK(p.region=="France 1");change(p,Setting::region,-1,s,regions);CHECK(p.region.empty());
+    change(p,Setting::region,-1,s,regions);CHECK(p.region=="US West");
+    CHECK(settingRows(p,s,regions).size()==static_cast<std::size_t>(Setting::count));
+    CHECK(settingHelp(Setting::bitrate,first,s).find("13.5 GB")!=std::string::npos);
+    const auto path=root+"/settings.txt";p.height=1440;p.fps=120;p.mbps=75;p.deadzone=4;p.vibration=false;
+    CHECK(savePreferences(path.c_str(),p)&&savePreferences(path.c_str(),p)&&loadPreferences(path.c_str(),x)==p);
+    CHECK(loadPreferences(path.c_str(),basic).height==1080);
+    std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("height=99999\nfps=-3\nmbps=junk\ncodec=9\nregion=../../x\nnonsense\n",f);std::fclose(f);
+    CHECK(loadPreferences(path.c_str(),x)==first);
+    std::remove(path.c_str());CHECK(loadPreferences(path.c_str(),x)==first);
+}
 int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    gamepad();store(root);audioBlock();media();sockets();lifecycle();
+    gamepad();store(root);audioBlock();media();preferences(root);sockets();lifecycle();
     std::puts("core tests passed");
 }
