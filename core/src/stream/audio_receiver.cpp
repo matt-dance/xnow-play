@@ -148,7 +148,8 @@ void Receiver::receive(const std::uint8_t* data,std::size_t size,std::uint16_t s
 void Receiver::pop(std::int16_t* block) noexcept {
     if(!block)return;
     std::lock_guard<std::mutex> guard(mutex_);
-    std::fill_n(block,256*8,0);
+    // Exactly one block of the opened layout: upstream always cleared eight channels here.
+    std::fill_n(block,PlayoutQueue::grain*(outputChannels_?outputChannels_:2),0);
     if(decoder_)queue_.pop(block);
 }
 

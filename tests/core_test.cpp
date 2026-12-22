@@ -42,6 +42,16 @@ void store(const std::string& root) {
     CHECK(!secureStore::read(path.c_str(),out,3));
     CHECK(secureStore::remove(path.c_str())&&secureStore::remove(path.c_str())&&!secureStore::read(path.c_str(),out,64));
 }
+// pop() must write one stereo block and nothing more, open or not.
+void audioBlock() {
+    audio::Receiver receiver;std::int16_t block[512+64];
+    for(int opened=0;opened<2;++opened) {
+        if(opened)CHECK(receiver.open(2));
+        std::fill(std::begin(block),std::end(block),std::int16_t(0x5a5a));receiver.pop(block);
+        for(int i=0;i<512;++i)CHECK(block[i]==0);
+        for(int i=512;i<512+64;++i)CHECK(block[i]==0x5a5a);
+    }
+}
 void media() {
     FakeVideo video;FakeAudio audio;Media m(video,audio);
     const std::uint8_t idr[]={0,0,0,1,0x65,1,2,3},delta[]={0,0,0,1,0x41,1,2,3};
@@ -90,6 +100,6 @@ int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    gamepad();store(root);media();sockets();lifecycle();
+    gamepad();store(root);audioBlock();media();sockets();lifecycle();
     std::puts("core tests passed");
 }

@@ -214,6 +214,9 @@ int dtls_srtp_init(DtlsSrtp* dtls_srtp, DtlsSrtpRole role, void* user_data) {
   mbedtls_ssl_conf_cert_req_ca_list(&dtls_srtp->conf, MBEDTLS_SSL_CERT_REQ_CA_LIST_DISABLED);
 
   mbedtls_ssl_setup(&dtls_srtp->ssl, &dtls_srtp->conf);
+  // WebRTC peers have no host name: identity is the certificate fingerprint from the signaled SDP,
+  // which dtls_srtp_handshake() enforces. mbedTLS 3.6.3+ aborts unless that choice is explicit.
+  mbedtls_ssl_set_hostname(&dtls_srtp->ssl, NULL);
   dtls_srtp->initialized = 1;
 
   return 0;
@@ -386,32 +389,27 @@ static int dtls_srtp_do_handshake(DtlsSrtp* dtls_srtp) {
   return mbedtls_ssl_handshake(&dtls_srtp->ssl);
 }
 
+// Non-blocking like the client: called again after each UDP poll, so only a new handshake may reset.
+// This app always connects as the client; the server role serves tests/peer_test.cpp.
 static int dtls_srtp_handshake_server(DtlsSrtp* dtls_srtp) {
+  static const unsigned char client_ip[] = "test";
   int ret;
 
-  while (1) {
-    unsigned char client_ip[] = "test";
-
+  if (dtls_srtp->ssl.MBEDTLS_PRIVATE(state) == MBEDTLS_SSL_HELLO_REQUEST) {
     mbedtls_ssl_session_reset(&dtls_srtp->ssl);
-
     mbedtls_ssl_set_client_transport_id(&dtls_srtp->ssl, client_ip, sizeof(client_ip));
-
-    ret = dtls_srtp_do_handshake(dtls_srtp);
-
-    if (ret == MBEDTLS_ERR_SSL_HELLO_VERIFY_REQUIRED) {
-      LOGD("DTLS hello verification requested");
-
-    } else if (ret != 0) {
-      LOGE("failed! mbedtls_ssl_handshake returned -0x%.4x", (unsigned int)-ret);
-
-      break;
-
-    } else {
-      break;
-    }
   }
 
-  LOGD("DTLS server handshake done");
+  ret = dtls_srtp_do_handshake(dtls_srtp);
+
+  if (ret == MBEDTLS_ERR_SSL_HELLO_VERIFY_REQUIRED) {
+    // The client answers with its cookie; that is a fresh handshake.
+    mbedtls_ssl_session_reset(&dtls_srtp->ssl);
+    mbedtls_ssl_set_client_transport_id(&dtls_srtp->ssl, client_ip, sizeof(client_ip));
+    return MBEDTLS_ERR_SSL_WANT_READ;
+  }
+  if (ret != 0 && ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE)
+    LOGE("failed! mbedtls_ssl_handshake returned -0x%.4x", (unsigned int)-ret);
 
   return ret;
 }
