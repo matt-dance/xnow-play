@@ -3,6 +3,7 @@
 #include "platform.h"
 #include <algorithm>
 #include <cstdio>
+#include <windows.h> // the next header does not include it itself
 #include <gamingdeviceinformation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
