@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Adapted from OpenNOW-Switch gfn/authentication.cpp, MIT (upstream-lock.json).
 #include "gfn.hpp"
+#include "platform.h"
 #include "secure_store.hpp"
 #include "vendor/cJSON.h"
 #include <algorithm>
@@ -258,6 +259,14 @@ void Login::tick(std::uint64_t now) noexcept {
     auto r = request_(context_,"POST","https://login.nvidia.com/token",body,nullptr,nullptr);
     secureErase(encoded,sizeof(encoded)); secureErase(body,sizeof(body));
     nextPoll_ = now + interval_;
+    {
+        // The OAuth error name only (such as authorization_pending); never the body, which can hold tokens.
+        char reason[48]{};
+        if (!r.error && r.status != 200) { Json reply(r); std::snprintf(reason,sizeof(reason),"%s",string(reply.value,"error")); }
+        for (char* c = reason; *c; ++c) if (!((*c >= 'a' && *c <= 'z') || *c == '_')) *c = '?';
+        char note[128]; std::snprintf(note,sizeof(note),"LOGIN poll http=%ld %s next=%us",r.status,r.error ? "transport error" : reason,interval_);
+        opennow_media_note(note);
+    }
     if (r.error) { fail(r.error); return; }
     if (r.status == 429 || r.status >= 500) { interval_ = std::min(interval_ + 5,300U); nextPoll_ = now + interval_; return; }
     bool success = false;

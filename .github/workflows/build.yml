@@ -39,11 +39,12 @@ jobs:
           key: vcpkg-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
           restore-keys: vcpkg-${{ matrix.triplet }}-
       - name: Install dependencies
+        id: dependencies
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet ${{ matrix.triplet }} --overlay-triplets=triplets --x-install-root=vcpkg_installed
           if ($LASTEXITCODE) { Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\buildtrees\*\*-err.log","$env:VCPKG_INSTALLATION_ROOT\buildtrees\*\*-out.log" | Where-Object Length -gt 0 | Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "==== $_"; Get-Content $_ -Tail 60 }; exit 1 }
       - uses: actions/cache/save@v4
-        if: always() && steps.cache.outputs.cache-hit != 'true'
+        if: always() && steps.dependencies.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
         with:
           path: .vcpkg-cache
           key: ${{ steps.cache.outputs.cache-primary-key }}

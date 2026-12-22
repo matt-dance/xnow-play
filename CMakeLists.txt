@@ -31,8 +31,11 @@ if(WIN32)
         _WIN32_WINNT=0x0A00 WINVER=0x0A00 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS)
 endif()
 if(MSVC)
-    target_compile_options(core PUBLIC /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus /permissive- /EHsc>
-        $<$<COMPILE_LANGUAGE:C>:/experimental:c11atomics>)
+    # MSVC has no byte-order macros; every Windows target is little endian.
+    target_compile_definitions(core PUBLIC __ORDER_LITTLE_ENDIAN__=1234 __ORDER_BIG_ENDIAN__=4321 __BYTE_ORDER__=1234)
+    target_compile_options(core PUBLIC /utf-8 /Zc:__cplusplus /EHsc)
+    # Per file: Visual Studio projects cannot vary target options by language.
+    set_source_files_properties(${PEER_SOURCES} PROPERTIES COMPILE_OPTIONS "/experimental:c11atomics")
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
@@ -46,5 +49,8 @@ else()
     enable_testing()
     add_executable(core-test tests/core_test.cpp)
     target_link_libraries(core-test PRIVATE core)
+    add_executable(rtp-layout-test tests/rtp_layout_test.c)
+    target_link_libraries(rtp-layout-test PRIVATE core)
+    add_test(NAME rtp-layout COMMAND rtp-layout-test)
     add_test(NAME core COMMAND core-test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()
