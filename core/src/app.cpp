@@ -55,7 +55,8 @@ struct App::Worker {
         Subscription plan;
         if(cloud.fetchSubscription(login.cloudToken(),device,login.userId(),plan)) {
             const bool first=!limits.plan.loaded;limits.plan=plan;planDue=now+600000000;
-            if(first){char note[96];const auto most=subscriptionMaximum(plan);std::snprintf(note,sizeof(note),"PLAN tier=%s most=%dx%d@%d profiles=%u",plan.tier,most.width,most.height,most.fps,plan.profileCount);opennow_media_note(note);}
+            if(first){char note[128];const auto most=subscriptionMaximum(plan);std::snprintf(note,sizeof(note),"PLAN tier=%s most=%dx%d@%d profiles=%u%s 1440p120=%d",plan.tier,most.width,most.height,most.fps,plan.profileCount,
+                plan.profileCount==Subscription::maxProfiles?" (list cut)":"",subscriptionAllows(plan,2560,1440,120));opennow_media_note(note);}
         } else planDue=now+60000000;
     }
     bool record() {
@@ -118,9 +119,11 @@ struct App::Worker {
             break;
         }
         case Kind::measure:
-            if(!authenticated||!idle||!failure.empty())break;
-            {std::lock_guard g(lock);view.measuring=true;}
-            if(cloud.refreshRegions(login.cloudToken(),device)||cloud.network().count)cloud.measureRegions(login.cloudToken(),device);
+            if(authenticated&&idle&&failure.empty()&&(cloud.refreshRegions(login.cloudToken(),device)||cloud.network().count)) {
+                const unsigned measured=cloud.measureRegions(login.cloudToken(),device);
+                char note[80];std::snprintf(note,sizeof(note),"REGIONS measured %u of %u",measured,cloud.network().count);opennow_media_note(note);
+            }
+            publish(opennow_clock_us()); // the delays and the end of measuring appear together
             {std::lock_guard g(lock);view.measuring=false;}
             break;
         case Kind::back:
@@ -229,7 +232,12 @@ void App::signIn() {worker_->post(Worker::Kind::signIn);}
 void App::signOut() {worker_->post(Worker::Kind::signOut);}
 void App::launch(unsigned i) {worker_->post(Worker::Kind::launch,static_cast<int>(i));}
 void App::page(int d) {worker_->post(Worker::Kind::page,d);}
-void App::measureRegions() {worker_->post(Worker::Kind::measure);}
+void App::measureRegions() {
+    std::lock_guard g(worker_->lock);
+    if(worker_->view.measuring)return;
+    worker_->view.measuring=true; // from the request, not from when the worker gets to it
+    worker_->commands.push_back({Worker::Kind::measure,0});
+}
 void App::setPreferences(const Preferences& p) {
     std::lock_guard g(worker_->lock);auto& w=*worker_;
     w.view.preferences=w.wanted=p; // shown at once, saved by the worker

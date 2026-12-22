@@ -102,7 +102,7 @@ int main(int argc,char** argv) {
         } else if(s.screen==Screen::error){std::cout<<"FAILED: "<<s.message<<std::endl;result=1;break;}
         else if(s.screen==Screen::library&&!launched&&(!s.limits.plan.loaded&&planWait++<250)){} // up to 5 s for the plan
         else if(s.screen==Screen::library&&listRegions) {
-            if(!measured){measured=true;std::cout<<"Measuring data centers..."<<std::endl;app.measureRegions();std::this_thread::sleep_for(std::chrono::milliseconds(200));continue;}
+            if(!measured){measured=true;std::cout<<"Measuring data centers..."<<std::endl;app.measureRegions();continue;}
             if(s.measuring)continue;
             for(const auto& r:s.regions)std::cout<<(r.latencyMs?std::to_string(r.latencyMs)+" ms":std::string("-"))<<"\t"<<r.name<<"\n";
             break;

@@ -89,10 +89,18 @@ void sockets() {
     PeerVideoRtpStats stats{};peer_connection_get_video_rtp_stats(pc,&stats);CHECK(stats.assembler_ready);
     peer_connection_destroy(pc);peer_deinit();
 }
+// An Ultimate-sized answer: many 60 FPS ultrawide profiles first, the 120 FPS ones last.
+void plan() {
+    std::string body=R"({"membershipTier":"ULTIMATE","features":{"resolutions":[)";
+    for(int i=0;i<60;++i)body+=R"({"widthInPixels":)"+std::to_string(1280+i*32)+R"(,"heightInPixels":800,"framesPerSecond":60,"isEntitled":true},)";
+    body+=R"({"widthInPixels":2560,"heightInPixels":1440,"framesPerSecond":120,"isEntitled":true},{"widthInPixels":3840,"heightInPixels":2160,"framesPerSecond":240,"isEntitled":false}]}})";
+    Response r;r.status=200;r.body=body.data();r.length=body.size();Subscription s;
+    CHECK(parseSubscription(r,s)&&s.profileCount==61&&subscriptionAllows(s,2560,1440,120)&&!subscriptionAllows(s,3840,2160,60));
+}
 void lifecycle() {
     FakeVideo video;FakeAudio audio;App app(video,audio,Device{});
     app.start();CHECK(eventually([&]{return app.snapshot().screen==Screen::signIn;}));
-    app.back();app.launch(0);app.page(1); // harmless while signed out
+    app.back();app.launch(0);app.page(1);app.measureRegions();CHECK(app.snapshot().measuring&&eventually([&]{return !app.snapshot().measuring;})); // harmless while signed out
     app.shutdown();app.shutdown();
 }
 }
@@ -136,6 +144,6 @@ int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    gamepad();store(root);audioBlock();media();preferences(root);sockets();lifecycle();
+    gamepad();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
     std::puts("core tests passed");
 }
