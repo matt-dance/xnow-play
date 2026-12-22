@@ -54,12 +54,12 @@ struct App::Worker {
     }
     // Ends the session this app owns. False keeps the record, and the worker retries.
     bool endSession() {
-        http.cancelled=false;
-        if(*cloud.session().id&&!cloud.stop(login.cloudToken(),device)) {
+        http.cancelled=false;const bool had=*cloud.session().id;
+        if(had&&!cloud.stop(login.cloudToken(),device)) {
             opennow_media_note("SESSION end failed; will retry");cleanupPending=true;nextCleanup=opennow_clock_us()+10000000;return false;
         }
         secureStore::remove(opennow_storage_file("session.bin"));
-        if(recorded||cleanupPending)opennow_media_note("SESSION ended");
+        if(had)opennow_media_note("SESSION ended");
         recorded=cleanupPending=false;return true;
     }
     void endLeftover() {
