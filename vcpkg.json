@@ -1,0 +1,18 @@
+{
+  "name": "opennow-xbox",
+  "version-string": "0.0.1",
+  "builtin-baseline": "0cd8f102740ded67d1f23db399054666f3b95c90",
+  "dependencies": [
+    { "name": "curl", "default-features": false, "features": ["mbedtls"] },
+    "mbedtls",
+    "libsrtp",
+    "usrsctp",
+    "opus",
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": ["avcodec"],
+      "platform": "uwp"
+    }
+  ]
+}

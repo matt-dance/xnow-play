@@ -1,0 +1,11 @@
+.vcpkg/
+build*/
+vcpkg_installed/
+out/
+*.pfx
+*.cer
+*.log
+.DS_Store
+*.h264
+*.pcm
+state/
