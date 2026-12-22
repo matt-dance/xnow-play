@@ -1,8 +1,5 @@
 #pragma once
 #include "../cloud.hpp"
-extern "C" {
-#include "../platform/ps5-pad.h"
-}
 #include "media.hpp"
 #include "WebSocketClient.hpp"
 #include "sdp.hpp"
@@ -23,10 +20,8 @@ public:
  explicit Stream(Media& m):media_(m){}
  ~Stream(){stop();}
  bool start(const Session&,const char* device);
- // The user preference, not the session profile: it follows Settings even while a button is held.
- void setSwapCrossCircle(bool swap) noexcept {swapCrossCircle_=swap;}
  void tick(std::uint64_t now);
- void input(const PS5_PadData&,std::uint64_t now);
+ void input(const GamepadState&,std::uint64_t now);
  void events(InputQueue&,std::uint64_t now);
  void stop();
  bool active() const {return pc_||ws_||runtimeReady_;}
@@ -66,7 +61,6 @@ private:
  std::optional<Rumble> rumble_;
  GamepadState previousInput_;
  bool inputSeen_=false;
- bool swapCrossCircle_=false;
  unsigned lastVideoLoss_=0;
  std::uint64_t keyframeRequested_=0;
  webrtc::QosFeedback qos_;

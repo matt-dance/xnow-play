@@ -6,8 +6,12 @@
 #include "utils.h"
 
 void addr_set_family(Address* addr, int family) {
-  addr->sin.sin_len=sizeof(addr->sin);addr->sin.sin_family=AF_INET;
-  addr->sin6.sin6_len=sizeof(addr->sin6);addr->sin6.sin6_family=AF_INET6;
+#ifdef __APPLE__
+  addr->sin.sin_len = sizeof(addr->sin);
+  addr->sin6.sin6_len = sizeof(addr->sin6);
+#endif
+  addr->sin.sin_family = AF_INET;
+  addr->sin6.sin6_family = AF_INET6;
   switch (family) {
     case AF_INET6:
       addr->family = AF_INET6;

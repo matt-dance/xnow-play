@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // NVIDIA signaling and controller wire formats adapted from OpenNOW-Switch (MIT).
 #include "stream.hpp"
-#include "../version.hpp"
 extern "C" {
 #include "peer.h"
 }
 #include "../vendor/cJSON.h"
 #include "../random.hpp"
-#include "../app_storage.h"
+#include "../platform.h"
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
 #include <iterator>
-extern "C" unsigned long long sceKernelGetProcessTime();
-extern "C" void opennow_media_note(const char*);
 static std::atomic_bool entropyFailed{false};
 namespace opennow {
 namespace {
@@ -61,10 +58,10 @@ constexpr ModifierKey modifierKeys[]={{modifierShift,0xa0,0x2a},{modifierCtrl,0x
 bool Stream::start(const Session& s,const char* device) {
  if(validateSettings(s.settings)!=SettingsError::none){stop();fail("Invalid stream settings");return false;}
  if((s.audioChannels!=2&&s.audioChannels!=6&&s.audioChannels!=8)||audio::requestedChannels(s.settings.audio_mode,s.audioChannels)!=s.audioChannels){stop();fail("Invalid audio channel request");return false;}
- stop();opennow_media_note("START " OPENNOW_VERSION);entropyFailed=false;session_=s;settings_=s.settings;name_=std::string("opennow-")+device;peerId_=ack_=0;remoteId_=1;answerSent_=inputReady_=false;nextHeartbeat_=started_=lastInput_=0;keyHeld_=false;physicalHeld_=0;mouseHeld_=0;keyUpAt_=nextKeyAt_=0;keyframeRequested_=0;candidates_.clear();lastVideoLoss_=0;localCandidates_=remoteCandidateCount_=0;
+ stop();opennow_media_note("START stream");entropyFailed=false;session_=s;settings_=s.settings;name_=std::string("opennow-")+device;peerId_=ack_=0;remoteId_=1;answerSent_=inputReady_=false;nextHeartbeat_=started_=lastInput_=0;keyHeld_=false;physicalHeld_=0;mouseHeld_=0;keyUpAt_=nextKeyAt_=0;keyframeRequested_=0;candidates_.clear();lastVideoLoss_=0;localCandidates_=remoteCandidateCount_=0;
  qos_={};nextQos_=0;protocol_=2;channelRequests_=0;nextChannelAttempt_=0;handshakeReceived_=false;handshakeAt_=0;
  decodedFrames_=presentedFrames_=0;lastDecodedAt_=recoveryRequestedAt_=0;videoSeen_=false;sessionTimer_={};serverTermination_={};rumble_.reset();
- capture_.arm(OPENNOW_STORAGE_ROOT,settings_.codec()==VideoCodec::hevc,sceKernelGetProcessTime());
+ capture_.arm(OPENNOW_STORAGE_ROOT,settings_.codec()==VideoCodec::hevc,opennow_clock_us());
  std::string url=s.signaling;
  const auto authorityEnd=url.find_first_of("/?#",6);
  const auto authority=url.substr(std::min<std::size_t>(6,url.size()),authorityEnd==std::string::npos?std::string::npos:authorityEnd-6);
@@ -100,7 +97,7 @@ void Stream::stop(){release();failed_=false;}
 void Stream::release() {
  capture_.close();
  if(pc_){
-  const auto at=std::max<std::uint64_t>(lastInput_,sceKernelGetProcessTime())+20000;
+  const auto at=std::max<std::uint64_t>(lastInput_,opennow_clock_us())+20000;
   if(inputReady_){releaseKey(at);for(unsigned i=physicalHeld_;i--;)sendInput(wire::key(false,physicalKeys_[i].vk,physicalKeys_[i].scan,0,protocol_,inputTime(at)));physicalHeld_=0;for(std::uint8_t b=1;b<=5;++b)if(mouseHeld_&(1U<<b))sendInput(wire::mouseButton(false,b,protocol_,inputTime(at)));}
   mouseHeld_=0;if(inputReady_)sendInput(wire::gamepad({},protocol_,inputTime(at)),false,false);peer_connection_close(pc_);peer_connection_destroy(pc_);pc_=nullptr;}
  if(ws_){ws_->disconnect();delete ws_;ws_=nullptr;}
@@ -187,7 +184,7 @@ void Stream::noteRemoteCandidate(const char* source,const std::string& candidate
 }
 void Stream::noteIce(const char* event){
  if(!pc_)return;int total=0,frozen=0,progress=0,succeeded=0,failed=0;peer_connection_get_ice_candidate_pair_stats(pc_,&total,&frozen,&progress,&succeeded,&failed);
- const auto now=sceKernelGetProcessTime();char note[224];
+ const auto now=opennow_clock_us();char note[224];
  std::snprintf(note,sizeof(note),"ICE %s t=%llums pairs=%d frozen=%d checking=%d succeeded=%d failed=%d local=%u remote=%u answer=%d signaling=%d rtt=%dms",
   event,static_cast<unsigned long long>(started_&&now>started_?(now-started_)/1000:0),total,frozen,progress,succeeded,failed,localCandidates_,remoteCandidateCount_,answerSent_?1:0,ws_&&ws_->is_connected()?1:0,peer_connection_get_rtt_ms(pc_));
  opennow_media_note(note);
@@ -198,7 +195,7 @@ void Stream::recoverVideoLoss(){
  PeerVideoRtpStats stats{};peer_connection_get_video_rtp_stats(pc_,&stats);
  if(stats.access_units_dropped!=lastVideoLoss_){lastVideoLoss_=stats.access_units_dropped;media_.requireKeyframe();}
 }
-void Stream::video(const PeerVideoPacket* p,void* ctx){auto& self=*static_cast<Stream*>(ctx);if(!self.pc_||self.failed_)return;self.recoverVideoLoss();if(p){const auto now=sceKernelGetProcessTime();self.capture_.receive(p->data,p->size,now,self.capture_.wantsIdr(now)&&video::Recovery::hasIdr(p->data,p->size,self.settings_.codec()==VideoCodec::hevc));if(!self.media_.video(p->data,p->size)){if(now-self.keyframeRequested_>=250000){peer_connection_request_video_keyframe(self.pc_);self.keyframeRequested_=now;}}}}
+void Stream::video(const PeerVideoPacket* p,void* ctx){auto& self=*static_cast<Stream*>(ctx);if(!self.pc_||self.failed_)return;self.recoverVideoLoss();if(p){const auto now=opennow_clock_us();self.capture_.receive(p->data,p->size,now,self.capture_.wantsIdr(now)&&video::Recovery::hasIdr(p->data,p->size,self.settings_.codec()==VideoCodec::hevc));if(!self.media_.video(p->data,p->size)){if(now-self.keyframeRequested_>=250000){peer_connection_request_video_keyframe(self.pc_);self.keyframeRequested_=now;}}}}
 void Stream::audio(const PeerAudioPacket* p,void* ctx){auto& self=*static_cast<Stream*>(ctx);if(p&&self.pc_&&!self.failed_)self.media_.audio(p->data,p->size,p->sequence,p->payload_type,p->timestamp);}
 void Stream::dataMessage(char* data,std::size_t size,void* ctx,std::uint16_t sid){static_cast<Stream*>(ctx)->data(data,size,sid);}
 void Stream::openChannels(){
@@ -225,7 +222,7 @@ void Stream::data(const char* data,std::size_t size,std::uint16_t sid){
  const auto* b=reinterpret_cast<const std::uint8_t*>(data);
  control::Reader commands(b,size);control::Command command;
  while(commands.next(command)){
-  if((command.code==0x104||command.code==0x105)&&command.size>=4){sessionTimer_={static_cast<std::uint8_t>(command.code==0x104?4:5),control::le32(command.payload),command.code==0x104,sceKernelGetProcessTime()};}
+  if((command.code==0x104||command.code==0x105)&&command.size>=4){sessionTimer_={static_cast<std::uint8_t>(command.code==0x104?4:5),control::le32(command.payload),command.code==0x104,opennow_clock_us()};}
   else if(command.code==0x109&&command.size>=4){serverTermination_=control::termination(command.payload);char reason[96];std::snprintf(reason,sizeof(reason),"Server ended the stream (0x%08x)",serverTermination_.wireCode);fail(reason);return;}
   else if(command.code==0x10b&&inputReady_){const auto rumble=wire::decodeRumble(command.payload-4,command.size+4);if(rumble[0])rumble_=rumble[0];}
  }
@@ -234,7 +231,7 @@ void Stream::data(const char* data,std::size_t size,std::uint16_t sid){
  if(word!=526&&b[0]!=14)return;
  const int version=word==526?(size>=4?(b[2]|(b[3]<<8)):2):word;
  if(!version)return;
- protocol_=version;handshakeReceived_=true;handshakeAt_=sceKernelGetProcessTime();updateInputReady();
+ protocol_=version;handshakeReceived_=true;handshakeAt_=opennow_clock_us();updateInputReady();
 }
 void Stream::checkVideoProgress(std::uint64_t now){
  const auto decoded=media_.frames.load(),presented=media_.presented.load();
@@ -288,20 +285,6 @@ for(unsigned i=0;i<64;++i)if(!peer_connection_loop(pc_)||failed_)break;
    std::string types="PT";for(unsigned pt=0;pt<128;++pt)if(stats.payload_counts[pt]){char item[32];std::snprintf(item,sizeof(item)," %u=%u",pt,stats.payload_counts[pt]);types+=item;}opennow_media_note(types.c_str());
    std::snprintf(status_,sizeof(status_),"VIDEO RTP %u AU %u LOST %u / DECODE %u ERR %d / AUDIO %u ERR %u",
     stats.packets_received,stats.access_units_completed,stats.access_units_dropped,media_.frames.load(),media_.decodeError.load(),media_.audioPackets.load(),media_.audioErrors.load());
-   // Replace a small private snapshot, so late symptoms remain observable after
-   // the bounded startup media log has filled. No session/network secrets.
-   if(auto* live=std::fopen(opennow_storage_file("live-video.status"),"wb")){
-    std::fprintf(live,"version=" OPENNOW_VERSION " elapsed_us=%llu width=%d height=%d bytes=%u decoded=%u presented=%u error=%d hdr=%d lost=%u gaps=%u queue_lost=%u resets=%u qos_open=%d qos_queued=%u capture_bytes=%zu capture_done=%d\n",
-     static_cast<unsigned long long>(now-started_),media_.decodedWidth.load(),media_.decodedHeight.load(),media_.videoBytes.load(),media_.frames.load(),media_.presented.load(),media_.decodeError.load(),media_.actualHdr.load(),stats.access_units_dropped,stats.sequence_gaps,media_.queueDrops.load(),media_.recoveryResets.load(),peer_connection_datachannel_is_open(pc_,6),qos_.queuedCount(),capture_.bytes(),capture_.done());
-    std::fprintf(live,"au_received=%u queue_depth=%u queue_peak=%u queue_max_us=%llu decode_calls=%u decode_us=%llu decode_max_us=%llu gpu_calls=%u gpu_us=%llu gpu_max_us=%llu\n",
-     stats.access_units_completed,media_.queueDepth.load(),media_.queuePeak.load(),static_cast<unsigned long long>(media_.queueMaxUs.load()),media_.decodeCalls.load(),static_cast<unsigned long long>(media_.decodeUs.load()),static_cast<unsigned long long>(media_.decodeMaxUs.load()),media_.gpuCalls.load(),static_cast<unsigned long long>(media_.gpuUs.load()),static_cast<unsigned long long>(media_.gpuMaxUs.load()));
-    const auto t=media_.nativeTiming();
-    std::fprintf(live,"target_fps=%d target_hdr=%d codec=%d native_copy_us=%llu native_publish_us=%llu native_decode_us=%llu native_flush_us=%llu native_decode_calls=%llu native_flush_calls=%llu native_blocked_attempts=%llu native_worker_mask=%llu native_pipeline_depth=%u native_inflight=%u\n",
-     settings_.fps,settings_.hdr(),static_cast<int>(settings_.codec()),static_cast<unsigned long long>(t.copy_us),static_cast<unsigned long long>(t.publish_us),static_cast<unsigned long long>(t.decode_us),static_cast<unsigned long long>(t.flush_us),static_cast<unsigned long long>(t.decode_calls),static_cast<unsigned long long>(t.flush_calls),static_cast<unsigned long long>(t.blocked_attempts),static_cast<unsigned long long>(t.worker_mask),t.pipeline_depth,t.in_flight);
-    std::fprintf(live,"audio_requested_channels=%u audio_channels=%u audio_api_output=%u audio_bytes=%u audio_samples=%u audio_queue_frames=%u audio_queue_peak=%u audio_dropped_frames=%u audio_output_errors=%u audio_recovered=%u audio_concealed=%u audio_underruns=%u audio_fec_attempts=%u audio_stereo_fallbacks=%u\n",
-     session_.audioChannels,media_.audioChannels.load(),media_.audioCapacity(),media_.audioBytes.load(),media_.audioSamples.load(),media_.audioQueueFrames.load(),media_.audioQueuePeak.load(),media_.audioDroppedFrames.load(),media_.audioOutputErrors.load(),media_.audioRecovered.load(),media_.audioConcealed.load(),media_.audioUnderruns.load(),media_.audioFecAttempts.load(),media_.audioStereoFallbacks.load());
-    std::fclose(live);
-   }
    if(!media_.frames&&now-keyframeRequested_>=2000000){peer_connection_request_video_keyframe(pc_);keyframeRequested_=now;}
   }
   auto* hb=cJSON_CreateObject();cJSON_AddNumberToObject(hb,"hb",1);send(hb);cJSON_Delete(hb);nextHeartbeat_=now+2000000;
@@ -311,8 +294,7 @@ if(!answerSent_)peerInfo();
  if(!media_.frames&&now-started_>45000000){const auto last=std::string("Video timeout: ")+status_;fail(last.c_str());}
  if(failed_)release();
 }
-void Stream::input(const PS5_PadData& pad,std::uint64_t now){if(!inputReady_||!pc_||failed_)return;
- const auto state=gamepadState(pad,settings_.controller_left_deadzone,settings_.controller_right_deadzone,swapCrossCircle_);
+void Stream::input(const GamepadState& state,std::uint64_t now){if(!inputReady_||!pc_||failed_)return;
  const auto neutral=state.neutral();
  const bool immediate=!inputSeen_||state.buttons!=previousInput_.buttons||state.triggers!=previousInput_.triggers||
   state.connected!=previousInput_.connected||(neutral&~previousInput_.neutral())!=0;
@@ -407,7 +389,5 @@ void Stream::events(InputQueue& queue,std::uint64_t now){
  }
 }
 }
-extern "C" int mbedtls_hardware_poll(void*,unsigned char* out,std::size_t size,std::size_t* used){*used=0;if(!opennow::randomBytes(out,size)){entropyFailed=true;return -1;}*used=size;return 0;}
-
 extern "C" int opennow_peer_random(unsigned char* out,std::size_t size){if(opennow::randomBytes(out,size))return 0;entropyFailed=true;return -1;}
-extern "C" void arc4random_buf(void* out,std::size_t size){opennow_peer_random(static_cast<unsigned char*>(out),size);}
+

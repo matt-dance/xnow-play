@@ -99,6 +99,8 @@ public:
     // launch that may follow resolves again and reports a dismissible launch error itself.
     bool allocationOrigin(const char* jwt,const char* device,char* out,std::size_t capacity) noexcept;
     const char* allocationError() const noexcept {return allocationError_;}
+    // Takes over a session an earlier run of this app recorded, only so stop() can end it.
+    bool adoptSession(const char* id,const char* controlBase) noexcept;
     void reset() noexcept;
     bool selectRegion(const char* name) noexcept;
     bool refreshRegions(const char* jwt,const char* device) noexcept;

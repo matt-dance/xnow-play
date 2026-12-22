@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/select.h>
 #include <unistd.h>
 
 #include "agent.h"
@@ -64,46 +63,16 @@ void agent_destroy(Agent* agent) {
 }
 
 static int agent_socket_recv(Agent* agent, Address* addr, uint8_t* buf, int len, int timeout_ms) {
-  int ret = -1;
-  int i = 0;
-  int maxfd = -1;
-  fd_set rfds;
-  struct timeval tv;
-  int addr_type[] = { AF_INET,
-#if CONFIG_IPV6
-                      AF_INET6,
-#endif
-  };
-
-  tv.tv_sec = 0;
-  tv.tv_usec = timeout_ms * 1000;
-  FD_ZERO(&rfds);
-
-  for (i = 0; i < sizeof(addr_type) / sizeof(addr_type[0]); i++) {
-    if (agent->udp_sockets[i].fd > maxfd) {
-      maxfd = agent->udp_sockets[i].fd;
-    }
-    if (agent->udp_sockets[i].fd >= 0) {
-      FD_SET(agent->udp_sockets[i].fd, &rfds);
-    }
-  }
-
-  ret = select(maxfd + 1, &rfds, NULL, NULL, &tv);
+  // IPv4 only, like the rest of this build (CONFIG_IPV6 0).
+  int ret = udp_socket_wait(&agent->udp_sockets[0], timeout_ms);
   if (ret < 0) {
     LOGE("select error");
-  } else if (ret == 0) {
-    // timeout
-  } else {
-    for (i = 0; i < 2; i++) {
-      if (FD_ISSET(agent->udp_sockets[i].fd, &rfds)) {
-        memset(buf, 0, len);
-        ret = udp_socket_recvfrom(&agent->udp_sockets[i], addr, buf, len);
-        break;
-      }
-    }
+    return ret;
   }
-
-  return ret;
+  if (ret == 0)
+    return 0;
+  memset(buf, 0, len);
+  return udp_socket_recvfrom(&agent->udp_sockets[0], addr, buf, len);
 }
 
 static int agent_socket_recv_attempts(Agent* agent, Address* addr, uint8_t* buf, int len, int maxtimes) {

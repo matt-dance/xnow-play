@@ -1,18 +1,8 @@
-#include <errno.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "socket.h"
 #include "utils.h"
-#include <sys/select.h>
-extern int ps5_socket_close(int);
-extern int ps5_socket_select(int,fd_set*,fd_set*,fd_set*,struct timeval*);
-extern int ps5_socket_fcntl(int,int,...);
-extern int ps5_socket_ioctl(int,unsigned long,...);
-#define close ps5_socket_close
-#define select ps5_socket_select
-#define fcntl ps5_socket_fcntl
-#define ioctl ps5_socket_ioctl
+#include "socket_compat.h"
 
 int udp_socket_add_multicast_group(UdpSocket* udp_socket, Address* mcast_addr) {
   int ret = 0;
@@ -23,12 +13,12 @@ int udp_socket_add_multicast_group(UdpSocket* udp_socket, Address* mcast_addr) {
   // IPV4 only
   imreq.imr_multiaddr.s_addr = mcast_addr->sin.sin_addr.s_addr;
 
-  if ((ret = setsockopt(udp_socket->fd, IPPROTO_IP, IP_MULTICAST_IF, &iaddr, sizeof(struct in_addr))) < 0) {
+  if ((ret = setsockopt(udp_socket->fd, IPPROTO_IP, IP_MULTICAST_IF, SOCKOPT(&iaddr), sizeof(struct in_addr))) < 0) {
     LOGE("Failed to set IP_MULTICAST_IF: %d", ret);
     return ret;
   }
 
-  if ((ret = setsockopt(udp_socket->fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &imreq, sizeof(struct ip_mreq))) < 0) {
+  if ((ret = setsockopt(udp_socket->fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, SOCKOPT(&imreq), sizeof(struct ip_mreq))) < 0) {
     LOGE("Failed to set IP_ADD_MEMBERSHIP: %d", ret);
     return ret;
   }
@@ -58,7 +48,6 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port) {
     default:
       udp_socket->fd = socket(AF_INET, SOCK_DGRAM, 0);
       udp_socket->bind_addr.sin.sin_family = AF_INET;
-      udp_socket->bind_addr.sin.sin_len = sizeof(struct sockaddr_in);
       udp_socket->bind_addr.sin.sin_port = htons(port);
       udp_socket->bind_addr.sin.sin_addr.s_addr = htonl(INADDR_ANY);
       sa = (struct sockaddr*)&udp_socket->bind_addr.sin;
@@ -71,19 +60,29 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port) {
     return -1;
   }
 
+#ifdef _WIN32
+  {
+    // Without this, one ICMP reply makes later receives fail with WSAECONNRESET.
+    BOOL report = FALSE;
+    DWORD unused = 0;
+    WSAIoctl((SOCKET)udp_socket->fd, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &report, sizeof(report),
+             NULL, 0, &unused, NULL, NULL);
+  }
+#endif
+
   do {
     if (setsockopt(udp_socket->fd, SOL_SOCKET, SO_RCVBUF,
-                   &receive_buffer, sizeof(receive_buffer)) < 0) {
-      LOGW("Failed to enlarge UDP receive buffer: %s", strerror(errno));
+                   SOCKOPT(&receive_buffer), sizeof(receive_buffer)) < 0) {
+      LOGW("Failed to enlarge UDP receive buffer: %d", socket_error());
     } else {
       socklen_t option_size = sizeof(receive_buffer);
       if (getsockopt(udp_socket->fd, SOL_SOCKET, SO_RCVBUF,
-                     &receive_buffer, &option_size) == 0) {
+                     (void*)&receive_buffer, &option_size) == 0) {
         LOGI("UDP receive buffer: %d bytes", receive_buffer);
       }
     }
 
-    if ((ret = setsockopt(udp_socket->fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse))) < 0) {
+    if ((ret = setsockopt(udp_socket->fd, SOL_SOCKET, SO_REUSEADDR, SOCKOPT(&reuse), sizeof(reuse))) < 0) {
       LOGW("reuse failed. ignore");
     }
 
@@ -116,9 +115,46 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port) {
   return 0;
 }
 
+int udp_socket_wait(UdpSocket* udp_socket, int timeout_ms) {
+#ifdef _WIN32
+  // select() rounds short timeouts up to the 15.6 ms system tick, which would add that much input
+  // lag whenever no packet is due. A high resolution timer keeps the 1 ms loop.
+  static __declspec(thread) HANDLE timer;
+  static __declspec(thread) WSAEVENT ready;
+  if (!ready)
+    ready = WSACreateEvent();
+  if (!timer)
+    timer = CreateWaitableTimerExW(NULL, NULL, 2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+  if (!ready || !timer) {
+    fd_set readable;
+    struct timeval tv = {0, timeout_ms * 1000};
+    FD_ZERO(&readable);
+    FD_SET((SOCKET)udp_socket->fd, &readable);
+    return select(0, &readable, NULL, NULL, &tv);
+  }
+  WSAResetEvent(ready);
+  // Re-arming reports data that is already waiting, so no datagram can be missed.
+  if (WSAEventSelect((SOCKET)udp_socket->fd, ready, FD_READ) != 0)
+    return -1;
+  LARGE_INTEGER due;
+  due.QuadPart = -10000LL * timeout_ms;
+  if (!SetWaitableTimerEx(timer, &due, 0, NULL, NULL, NULL, 0))
+    return -1;
+  HANDLE handles[2] = {ready, timer};
+  const DWORD result = WaitForMultipleObjectsEx(2, handles, FALSE, 100, FALSE);
+  return result == WAIT_OBJECT_0 ? 1 : result == WAIT_FAILED ? -1 : 0;
+#else
+  fd_set readable;
+  struct timeval tv = {0, timeout_ms * 1000};
+  FD_ZERO(&readable);
+  FD_SET(udp_socket->fd, &readable);
+  return select(udp_socket->fd + 1, &readable, NULL, NULL, &tv);
+#endif
+}
+
 void udp_socket_close(UdpSocket* udp_socket) {
   if (udp_socket->fd > 0) {
-    close(udp_socket->fd);
+    socket_close(udp_socket->fd);
   }
 }
 
@@ -146,8 +182,8 @@ int udp_socket_sendto(UdpSocket* udp_socket, Address* addr, const uint8_t* buf, 
       break;
   }
 
-  if ((ret = sendto(udp_socket->fd, buf, len, 0, sa, sock_len)) < 0) {
-    LOGE("Failed to sendto: %s", strerror(errno));
+  if ((ret = sendto(udp_socket->fd, (const char*)buf, len, 0, sa, sock_len)) < 0) {
+    LOGE("Failed to sendto: %d", socket_error());
     return -1;
   }
 
@@ -180,8 +216,15 @@ int udp_socket_recvfrom(UdpSocket* udp_socket, Address* addr, uint8_t* buf, int 
       break;
   }
 
-  if ((ret = recvfrom(udp_socket->fd, buf, len, 0, sa, &sock_len)) < 0) {
-    LOGE("Failed to recvfrom: %s", strerror(errno));
+  if ((ret = recvfrom(udp_socket->fd, (char*)buf, len, 0, sa, &sock_len)) < 0) {
+#ifdef _WIN32
+    // An ICMP "port unreachable" for an earlier send, an oversized datagram, or a spurious wake:
+    // nothing to read, and not a socket failure.
+    const int error = socket_error();
+    if (error == WSAECONNRESET || error == WSAEMSGSIZE || error == WSAEWOULDBLOCK)
+      return 0;
+#endif
+    LOGE("Failed to recvfrom: %d", socket_error());
     return -1;
   }
 
@@ -261,7 +304,7 @@ int tcp_socket_connect(TcpSocket* tcp_socket, Address* addr) {
 
 void tcp_socket_close(TcpSocket* tcp_socket) {
   if (tcp_socket->fd > 0) {
-    close(tcp_socket->fd);
+    socket_close(tcp_socket->fd);
   }
 }
 
@@ -273,9 +316,9 @@ int tcp_socket_send(TcpSocket* tcp_socket, const uint8_t* buf, int len) {
     return -1;
   }
 
-  ret = send(tcp_socket->fd, buf, len, 0);
+  ret = send(tcp_socket->fd, (const char*)buf, len, 0);
   if (ret < 0) {
-    LOGE("Failed to send: %s", strerror(errno));
+    LOGE("Failed to send: %d", socket_error());
     return -1;
   }
   return ret;
@@ -289,9 +332,9 @@ int tcp_socket_recv(TcpSocket* tcp_socket, uint8_t* buf, int len) {
     return -1;
   }
 
-  ret = recv(tcp_socket->fd, buf, len, 0);
+  ret = recv(tcp_socket->fd, (char*)buf, len, 0);
   if (ret < 0) {
-    LOGE("Failed to recv: %s", strerror(errno));
+    LOGE("Failed to recv: %d", socket_error());
     return -1;
   }
   return ret;

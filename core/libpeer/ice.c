@@ -6,7 +6,6 @@
 #include <sys/types.h>
 
 #include "ice.h"
-#include "mdns.h"
 #include "ports.h"
 #include "socket.h"
 #include "utils.h"
@@ -121,10 +120,8 @@ int ice_candidate_from_description(IceCandidate* candidate, char* description, c
   addr_set_port(&candidate->addr, port);
 
   if (strstr(addrstring, "local") != NULL) {
-    if (mdns_resolve_addr(addrstring, &candidate->addr) == 0) {
-      LOGW("Failed to resolve mDNS address");
-      return -1;
-    }
+    LOGW("mDNS candidates are not supported");
+    return -1;
   } else if (addr_from_string(addrstring, &candidate->addr) == 0) {
     return -1;
   }

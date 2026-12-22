@@ -11,7 +11,7 @@ struct View {
     char code[64]{};
     char url[512]{};
     char qrUrl[1024]{};
-    char message[192] = "Press CROSS to sign in with NVIDIA";
+    char message[192] = "Press A to sign in with NVIDIA";
     unsigned expiresIn = 0;
     bool profileVerified = false;
     bool sessionSaved = false;

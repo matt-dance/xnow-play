@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Adapted from OpenNOW-Switch gfn/authentication.cpp, MIT (upstream-lock.json).
 #include "gfn.hpp"
-#include "account_file.hpp"
+#include "secure_store.hpp"
 #include "vendor/cJSON.h"
 #include <algorithm>
 #include <atomic>
@@ -12,6 +12,7 @@
 #include <optional>
 #include <pthread.h>
 #include <utility>
+#include <vector>
 
 namespace opennow {
 namespace {
@@ -209,7 +210,7 @@ void Login::fail(const char* message, State state) noexcept {
 void Login::cancel() noexcept {
     stopAsync();
     const bool removed = forget();
-    fail(removed ? "Signed out. Press CROSS to sign in" :
+    fail(removed ? "Signed out. Press A to sign in" :
         "Could not remove saved login. Try signing out again", State::cancelled);
     view_.canSignOut = !removed;
 }
@@ -220,7 +221,7 @@ void Login::begin(const char* deviceId, std::uint64_t now) noexcept {
     char id[256];
     if (!encodeForm(deviceId,id,sizeof(id)) || !deviceId[0]) { fail("Invalid device identity"); return; }
     char body[1024];
-    std::snprintf(body,sizeof(body),"client_id=%s&scope=openid%%20consent%%20email%%20tk_client%%20age&device_id=%s&display_name=OpenNOW%%20PS5&idp_id=%s",clientId,id,providerId);
+    std::snprintf(body,sizeof(body),"client_id=%s&scope=openid%%20consent%%20email%%20tk_client%%20age&device_id=%s&display_name=OpenNOW%%20Xbox&idp_id=%s",clientId,id,providerId);
     auto r = request_(context_,"POST","https://login.nvidia.com/device/authorize",body,nullptr,deviceId);
     if (r.error) { fail(r.error); return; }
     if (r.status != 200) { char msg[128]; std::snprintf(msg,sizeof(msg),"NVIDIA authorization returned HTTP %ld",r.status); fail(msg); return; }
@@ -248,7 +249,7 @@ void Login::tick(std::uint64_t now) noexcept {
     }
     if (restoring_) { if (now >= nextPoll_) refresh(now); return; }
     if (view_.state != State::waiting) return;
-    if (now >= deadline_) { fail("Login code expired. Press CROSS to retry",State::expired); return; }
+    if (now >= deadline_) { fail("Login code expired. Press A to retry",State::expired); return; }
     view_.expiresIn = static_cast<unsigned>(deadline_ - now);
     if (now < nextPoll_) return;
     char encoded[sizeof(deviceCode_)*3], body[sizeof(deviceCode_)*3+256];
@@ -270,8 +271,8 @@ void Login::tick(std::uint64_t now) noexcept {
             const auto* error = string(json.value,"error");
             if (std::strcmp(error,"authorization_pending") == 0) return;
             if (std::strcmp(error,"slow_down") == 0) { interval_ = std::min(interval_+5,300U); nextPoll_=now+interval_; return; }
-            if (std::strcmp(error,"access_denied") == 0) { fail("Login denied. Press CROSS to retry",State::denied); return; }
-            if (std::strcmp(error,"expired_token") == 0) { fail("Login code expired. Press CROSS to retry",State::expired); return; }
+            if (std::strcmp(error,"access_denied") == 0) { fail("Login denied. Press A to retry",State::denied); return; }
+            if (std::strcmp(error,"expired_token") == 0) { fail("Login code expired. Press A to retry",State::expired); return; }
             fail("NVIDIA rejected the login request"); return;
         }
     }
@@ -315,7 +316,7 @@ void Login::authenticated(std::uint64_t now) noexcept {
     if (!serviceValid(now)) {
         restoring_ = true; view_.state = State::requesting; refreshAt_ = nextPoll_ = now + 30;
         view_.canSignOut = true;
-        copy(view_.message,"NVIDIA cloud token expired. Retrying; CIRCLE to sign out");
+        copy(view_.message,"NVIDIA cloud token expired. Retrying; B to sign out");
         return;
     }
     restoring_ = false; view_.state = State::authenticated;
@@ -342,12 +343,12 @@ bool Login::verify(std::uint64_t now, bool refreshing) noexcept {
     }
     if (!receivedIdentity) {
         if (r.status == 401 && !r.error) {
-            forget(); fail("Saved NVIDIA login expired. Press CROSS to sign in");
+            forget(); fail("Saved NVIDIA login expired. Press A to sign in");
         } else {
             view_.state = State::requesting; restoring_ = true; nextPoll_ = now + 30;
             view_.canSignOut = true;
             if (refreshing) view_.sessionSaved = save();
-            copy(view_.message,"Could not verify saved login. Retrying; CIRCLE to sign out");
+            copy(view_.message,"Could not verify saved login. Retrying; B to sign out");
         }
         return false;
     }
@@ -390,67 +391,39 @@ void Login::refresh(std::uint64_t now) noexcept {
         allRejected = allRejected && rejected;
     }
     if (attempted && allRejected) {
-        forget(); fail("Saved NVIDIA login expired. Press CROSS to sign in"); return;
+        forget(); fail("Saved NVIDIA login expired. Press A to sign in"); return;
     }
     // Keep disk credentials on outages, malformed replies and unexpected server errors.
     nextPoll_ = now + 30; refreshAt_ = now + 30;
     if (view_.state != State::authenticated || !serviceValid(now)) {
         restoring_ = true; view_.state = State::requesting;
         view_.canSignOut = true;
-        copy(view_.message,"Could not restore NVIDIA login. Retrying; CIRCLE to sign out");
+        copy(view_.message,"Could not restore NVIDIA login. Retrying; B to sign out");
     }
 }
 
 bool Login::save() noexcept {
     persistence_ = Persistence::save;
     if (deferPersistence_) return view_.sessionSaved;
-    if (!sessionPath_) return false;
-    char temporary[1024];
-    if (std::snprintf(temporary,sizeof(temporary),"%s.tmp",sessionPath_) >= static_cast<int>(sizeof(temporary))) return false;
-    const int fd = accountFile::open(temporary,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);
-    if (fd < 0) return false;
-    bool ok = accountFile::permissions(fd,0600) == 0;
-    std::size_t offset = 0;
-    while (ok && offset < sizeof(session_)) {
-        const auto n = accountFile::write(fd,reinterpret_cast<const char*>(&session_)+offset,sizeof(session_)-offset);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { ok = false; break; }
-        offset += static_cast<std::size_t>(n);
-    }
-    if (ok) ok = accountFile::sync(fd) == 0;
-    if (accountFile::close(fd) != 0) ok = false;
-    if (ok) ok = accountFile::rename(temporary,sessionPath_) == 0;
-    if (!ok) accountFile::remove(temporary);
-    return ok && accountFile::syncParent(sessionPath_);
+    return sessionPath_ && secureStore::write(sessionPath_,&session_,sizeof(session_));
 }
 
 bool Login::forget() noexcept {
     persistence_ = Persistence::forget;
-    if (deferPersistence_) return true;
-    if (!sessionPath_) return true;
-    char temporary[1024];
-    std::snprintf(temporary,sizeof(temporary),"%s.tmp",sessionPath_);
-    accountFile::remove(temporary);
-    if (accountFile::remove(sessionPath_) != 0) return errno == ENOENT;
-    return accountFile::syncParent(sessionPath_);
+    if (deferPersistence_ || !sessionPath_) return true;
+    return secureStore::remove(sessionPath_);
 }
 
 bool Login::restore(char (&deviceId)[37], std::uint64_t now) noexcept {
     stopAsync(); now_ = now;
     if (!sessionPath_) return false;
-    const int fd = accountFile::open(sessionPath_,O_RDONLY|O_NOFOLLOW);
-    if (fd < 0) return false;
+    std::vector<unsigned char> saved;
+    if (!secureStore::read(sessionPath_,saved,sizeof(session_))) return false;
     erase();
-    std::size_t offset = 0;
-    while (offset < sizeof(session_)) {
-        const auto n = accountFile::read(fd,reinterpret_cast<char*>(&session_)+offset,sizeof(session_)-offset);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        offset += static_cast<std::size_t>(n);
-    }
-    char extra; const bool exact = accountFile::read(fd,&extra,1) == 0;
-    accountFile::close(fd);
-    bool valid = offset == sizeof(session_) && exact && !std::memcmp(session_.magic,"ONAUTH1",8);
+    bool valid = saved.size() == sizeof(session_);
+    if (valid) std::memcpy(&session_,saved.data(),sizeof(session_));
+    secureErase(saved.data(),saved.size());
+    valid = valid && !std::memcmp(session_.magic,"ONAUTH1",8);
     for (const auto& field : {std::pair<const char*,std::size_t>{session_.deviceId,sizeof(session_.deviceId)},
         {session_.accessToken,sizeof(session_.accessToken)}, {session_.idToken,sizeof(session_.idToken)},
         {session_.refreshToken,sizeof(session_.refreshToken)}, {session_.clientToken,sizeof(session_.clientToken)},

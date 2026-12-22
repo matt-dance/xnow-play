@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <unknwn.h> // before C++/WinRT, so its types interoperate with classic COM
+#include "app.hpp"
+#include "audio_output.hpp"
+#include "platform.h"
+#include "renderer.hpp"
+#include "video_decoder.hpp"
+#include <cstdio>
+#include <thread>
+#include <winrt/Windows.ApplicationModel.Activation.h>
+#include <winrt/Windows.ApplicationModel.Core.h>
+#include <winrt/Windows.ApplicationModel.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Gaming.Input.h>
+#include <winrt/Windows.Storage.h>
+#include <winrt/Windows.UI.Core.h>
+#include <winrt/Windows.UI.ViewManagement.h>
+using namespace winrt;
+using namespace Windows::ApplicationModel;
+using namespace Windows::ApplicationModel::Core;
+using namespace Windows::Gaming::Input;
+using namespace Windows::UI::Core;
+namespace {
+opennow::GamepadState convert(const GamepadReading& r) {
+    using B=GamepadButtons;opennow::GamepadState s;s.connected=true;
+    constexpr std::pair<B,std::uint16_t> map[]={{B::DPadUp,opennow::padUp},{B::DPadDown,opennow::padDown},{B::DPadLeft,opennow::padLeft},
+        {B::DPadRight,opennow::padRight},{B::Menu,opennow::padMenu},{B::View,opennow::padView},{B::LeftThumbstick,opennow::padL3},
+        {B::RightThumbstick,opennow::padR3},{B::LeftShoulder,opennow::padLB},{B::RightShoulder,opennow::padRB},
+        {B::A,opennow::padA},{B::B,opennow::padB},{B::X,opennow::padX},{B::Y,opennow::padY}};
+    for(const auto& [button,bit]:map)if((r.Buttons&button)==button)s.buttons|=bit;
+    s.triggers=static_cast<std::uint16_t>(opennow::trigger(r.LeftTrigger)|(opennow::trigger(r.RightTrigger)<<8));
+    std::tie(s.lx,s.ly)=opennow::stick(r.LeftThumbstickX,r.LeftThumbstickY,8);
+    std::tie(s.rx,s.ry)=opennow::stick(r.RightThumbstickX,r.RightThumbstickY,8);
+    return s;
+}
+// 1080p60 H.264 SDR over WebRTC: every plan can stream it and every console decodes it.
+opennow::StreamSettings testSettings() {
+    auto s=opennow::settingsFor(opennow::StreamProfile::native_1080);s.bitrate_kbps=30000;return s;
+}
+struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
+    IFrameworkView CreateView() {return *this;}
+    void Initialize(const CoreApplicationView& view) {
+        view.Activated([](auto&&,auto&&){CoreWindow::GetForCurrentThread().Activate();});
+        CoreApplication::Suspending({this,&View::suspending});
+        CoreApplication::Resuming([this](auto&&,auto&&){resumed_=true;});
+        renderer_=std::make_unique<Renderer>();
+        decoder_=std::make_unique<VideoDecoder>(renderer_->device());
+        startApp();
+    }
+    void SetWindow(const CoreWindow& window) {
+        window.Closed([this](auto&&,auto&&){closed_=true;});
+        window.PointerCursor(nullptr);
+        renderer_->attach(reinterpret_cast<::IUnknown*>(get_abi(window)));
+    }
+    void Load(const hstring&) {}
+    void Uninitialize() {}
+    void Run() {
+        // Otherwise the console treats B as "leave the app".
+        SystemNavigationManager::GetForCurrentView().BackRequested([](auto&&,const BackRequestedEventArgs& e){e.Handled(true);});
+        Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().SetDesiredBoundsMode(
+            Windows::UI::ViewManagement::ApplicationViewBoundsMode::UseCoreWindow); // draw to the screen edges
+        const auto dispatcher=CoreWindow::GetForCurrentThread().Dispatcher();
+        while(!closed_) {
+            dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+            if(resumed_.exchange(false)&&!app_)startApp();
+            const auto now=opennow_clock_us();
+            opennow::Snapshot view;view.message="Paused";
+            if(app_) {view=app_->snapshot();control(view,now);}
+            if(renderer_->draw(view,selected_,*decoder_)&&app_)++app_->media().presented;
+        }
+        if(ending_.joinable())ending_.join();
+        app_.reset();
+    }
+private:
+    void startApp() {
+        if(ending_.joinable())ending_.join(); // the decoder and audio output belong to one App at a time
+        app_=std::make_unique<opennow::App>(*decoder_,audio_,testSettings());app_->start();
+    }
+    void suspending(const IInspectable&,const SuspendingEventArgs& args) {
+        opennow_media_note("APP suspending");
+        const auto deferral=args.SuspendingOperation().GetDeferral();
+        renderer_->trim();
+        // If this outlasts the time the console allows, the saved record ends the session next start.
+        if(ending_.joinable())ending_.join();
+        ending_=std::thread([app=std::move(app_),deferral]() mutable {app.reset();deferral.Complete();});
+    }
+    void control(const opennow::Snapshot& view,std::uint64_t now) {
+        using opennow::Screen;
+        opennow::GamepadState pad;Gamepad device{nullptr};
+        const auto pads=Gamepad::Gamepads();
+        if(pads.Size()){device=pads.GetAt(0);pad=convert(device.GetCurrentReading());}
+        const std::uint16_t pressed=pad.buttons&~previous_;previous_=pad.buttons;
+        const bool streaming=view.screen==Screen::streaming;
+        app_->input(streaming?pad:opennow::GamepadState{});
+        if(device) {
+            if(const auto r=app_->takeRumble();r&&streaming) {
+                device.Vibration({r->lowFrequency/65535.0,r->highFrequency/65535.0,0,0});rumbleEnd_=now+r->durationMs*1000ull;
+            } else if(rumbleEnd_&&(now>=rumbleEnd_||!streaming)) {device.Vibration({});rumbleEnd_=0;}
+        }
+        const std::uint16_t hold=streaming?opennow::padView|opennow::padMenu:view.screen==Screen::library?opennow::padView:0;
+        if(!hold||(pad.buttons&hold)!=hold)holdSince_=0;
+        else if(!holdSince_)holdSince_=now;
+        else if(holdSince_!=UINT64_MAX&&now-holdSince_>1500000) {holdSince_=UINT64_MAX;if(streaming)app_->back();else app_->signOut();}
+        if(streaming)return;
+        const auto count=static_cast<unsigned>(view.games.size());
+        if(selected_>=count)selected_=0;
+        if(view.screen==Screen::signIn&&(pressed&opennow::padA)&&view.code.empty())app_->signIn();
+        if((view.screen==Screen::launching||view.screen==Screen::error)&&(pressed&opennow::padB))app_->back();
+        if(view.screen==Screen::library&&count) {
+            // Rising edges, plus the left stick with a repeat delay.
+            int dx=((pressed&opennow::padRight)?1:0)-((pressed&opennow::padLeft)?1:0),dy=((pressed&opennow::padDown)?1:0)-((pressed&opennow::padUp)?1:0);
+            const int sx=pad.lx>16000?1:pad.lx<-16000?-1:0,sy=pad.ly>16000?-1:pad.ly<-16000?1:0;
+            if(!sx&&!sy)stickNext_=0;else if(now>=stickNext_){stickNext_=now+(stickNext_?150000:350000);dx+=sx;dy+=sy;}
+            if(dy>0&&selected_+1<count)++selected_;
+            if(dy<0&&selected_)--selected_;
+            if(dx>0&&selected_+12<count)selected_+=12;
+            if(dx<0&&selected_>=12)selected_-=12;
+            if(pressed&opennow::padA)app_->launch(selected_);
+            if(pressed&opennow::padRB){app_->page(1);selected_=0;}
+            if(pressed&opennow::padLB){app_->page(-1);selected_=0;}
+        }
+    }
+    std::unique_ptr<Renderer> renderer_;std::unique_ptr<VideoDecoder> decoder_;AudioOutput audio_;
+    std::unique_ptr<opennow::App> app_;std::thread ending_;
+    std::atomic_bool resumed_{false};bool closed_=false;
+    unsigned selected_=0;std::uint16_t previous_=0;std::uint64_t holdSince_=0,stickNext_=0,rumbleEnd_=0;
+};
+void failure(const char* text) {char note[512];std::snprintf(note,sizeof(note),"FATAL %s",text);opennow_media_note(note);}
+}
+int __stdcall wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
+    init_apartment();
+    // LocalState is where Device Portal's file explorer finds the log.
+    opennow_set_paths(to_string(Windows::Storage::ApplicationData::Current().LocalFolder().Path()).c_str(),
+                      to_string(Package::Current().InstalledLocation().Path()).c_str());
+    opennow_open_log("opennow.log",0);
+    const auto version=Package::Current().Id().Version();char note[64];
+    std::snprintf(note,sizeof(note),"APP start %u.%u.%u.%u",version.Major,version.Minor,version.Build,version.Revision);opennow_media_note(note);
+    try {CoreApplication::Run(make<View>());}
+    catch(const hresult_error& e){char text[256];std::snprintf(text,sizeof(text),"hr=0x%08x %s",static_cast<unsigned>(e.code().value),to_string(e.message()).c_str());failure(text);return 1;}
+    catch(const std::exception& e){failure(e.what());return 1;}
+    return 0;
+}

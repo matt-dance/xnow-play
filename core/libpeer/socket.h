@@ -17,6 +17,9 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port);
 
 int udp_socket_bind(UdpSocket* udp_socket, int port);
 
+// 1 when a datagram can be read, 0 on timeout, negative on error.
+int udp_socket_wait(UdpSocket* udp_socket, int timeout_ms);
+
 void udp_socket_close(UdpSocket* udp_socket);
 
 int udp_socket_sendto(UdpSocket* udp_socket, Address* bind_addr, const uint8_t* buf, int len);

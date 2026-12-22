@@ -2,6 +2,7 @@
 // Protocol adapted from pinned OpenNOW-Switch gfn/catalog and cloud_session.
 #include "cloud.hpp"
 #include "cloud_endpoint.hpp"
+#include "platform.h"
 #include "random.hpp"
 #include "vendor/cJSON.h"
 #include <algorithm>
@@ -143,7 +144,7 @@ bool newSubSession(char (&out)[37]) {
     std::snprintf(out,sizeof(out),"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7],bytes[8],bytes[9],bytes[10],bytes[11],bytes[12],bytes[13],bytes[14],bytes[15]);
     secureErase(bytes,sizeof(bytes));return true;
 }
-std::uint64_t monotonicMs() {timespec time{};if(clock_gettime(CLOCK_MONOTONIC,&time))return 0;return static_cast<std::uint64_t>(time.tv_sec)*1000+time.tv_nsec/1000000;}
+std::uint64_t monotonicMs() {return opennow_clock_us()/1000;}
 bool containsInsensitive(const char* text,const char* needle) {
     for(;*text;++text){const char* a=text;const char* b=needle;while(*a&&*b&&((*a>='a'&&*a<='z'?*a-32:*a)==*b)){++a;++b;}if(!*b)return true;}
     return false;
@@ -478,6 +479,11 @@ bool parseCatalog(const Response& r,CloudView& out,char* cursor,std::size_t capa
 }
 void Cloud::fail(const char* text) noexcept {view_.state=CloudState::failed;std::snprintf(view_.message,sizeof(view_.message),"%s",text);}
 void Cloud::failLaunch(const char* text) noexcept {fail(text);view_.launchError=true;view_.stopFailed=false;view_.notEntitled=false;}
+bool Cloud::adoptSession(const char* id,const char* controlBase) noexcept {
+    if(*session_.id||!id||!safeId(id)||std::strlen(id)>=sizeof(session_.id)||!controlBase||
+       std::strlen(controlBase)>=sizeof(controlBase_)||(trust_&&!trust_(context_,controlBase)))return false;
+    copy(session_.id,id);copy(controlBase_,controlBase);return true;
+}
 void Cloud::clearSession() noexcept {
     secureErase(&session_,sizeof(session_));session_={};allocationSettings_={};controlBase_[0]=0;
     nextPoll_=resumeDeadline_=0;pollFailures_=resumePolls_=unusableReadyPolls_=0;audioCapacity_=2;resumePending_=false;

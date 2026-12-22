@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "http.hpp"
-#include "app_storage.h"
+#include "platform.h"
 #include "cloud.hpp"
 #include "cloud_endpoint.hpp"
 #include <curl/curl.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef OPENNOW_PS5
-#include "platform/console_curl.h"
-extern "C" void opennow_network_note(const char*);
-#endif
 namespace opennow {
 Http::Http() noexcept {
     if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK)
@@ -111,10 +107,7 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     curl_easy_setopt(easy,CURLOPT_XFERINFODATA,&self);
     curl_easy_setopt(easy,CURLOPT_SSL_VERIFYPEER,1L);
     curl_easy_setopt(easy,CURLOPT_SSL_VERIFYHOST,2L);
-#ifdef OPENNOW_PS5
-    console_curl_setup(easy);
     curl_easy_setopt(easy,CURLOPT_CAINFO,OPENNOW_CACERT_PATH);
-#endif
     if (!std::strcmp(method,"POST")||!std::strcmp(method,"PUT")||!std::strcmp(method,"PATCH")) {
         if(!std::strcmp(method,"POST"))curl_easy_setopt(easy,CURLOPT_POST,1L);
         else curl_easy_setopt(easy,CURLOPT_CUSTOMREQUEST,method);
@@ -129,14 +122,12 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     if(result==CURLE_OK&&curl_easy_getinfo(easy,CURLINFO_PRETRANSFER_TIME,&pretransfer)==CURLE_OK&&
        curl_easy_getinfo(easy,CURLINFO_STARTTRANSFER_TIME,&firstByte)==CURLE_OK&&firstByte>=pretransfer&&firstByte-pretransfer<60.0)
         roundTripMs=static_cast<unsigned>((firstByte-pretransfer)*1000.0+0.5);
-#ifdef OPENNOW_PS5
     if (result!=CURLE_OK) {
         long osError=0;curl_easy_getinfo(easy,CURLINFO_OS_ERRNO,&osError);
         char note[384];
-        std::snprintf(note,sizeof(note),"curl=%d os_errno=%ld %s",static_cast<int>(result),osError,self.error_);
-        opennow_network_note(note);
+        std::snprintf(note,sizeof(note),"HTTP curl=%d os_errno=%ld %s",static_cast<int>(result),osError,curl_easy_strerror(result));
+        opennow_media_note(note);
     }
-#endif
     curl_easy_cleanup(easy);
     // curl duplicates header strings; clear the bearer before freeing its list.
     for (auto* h=headers; h; h=h->next) if (h->data) secureErase(h->data,std::strlen(h->data));

@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.24)
+project(OpenNOWXbox LANGUAGES C CXX)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(CURL REQUIRED)
+find_package(MbedTLS CONFIG REQUIRED)
+find_package(libSRTP CONFIG REQUIRED)
+find_package(unofficial-usrsctp CONFIG REQUIRED)
+find_package(Opus CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+
+file(GLOB PEER_SOURCES CONFIGURE_DEPENDS core/libpeer/*.c)
+add_library(core STATIC
+    ${PEER_SOURCES}
+    core/src/vendor/cJSON.c core/src/vendor/qrcodegen.c
+    core/src/app.cpp core/src/cloud.cpp core/src/gfn.cpp core/src/http.cpp core/src/platform.cpp
+    core/src/random.cpp core/src/secure_store.cpp
+    core/src/stream/audio_receiver.cpp core/src/stream/media.cpp core/src/stream/nvst_sdp.cpp
+    core/src/stream/sdp.cpp core/src/stream/stream.cpp core/src/stream/WebSocketClient.cpp)
+target_include_directories(core PUBLIC core/src core/libpeer core/src/vendor)
+# LOG_LEVEL 1: warnings and errors. libpeer's info level prints network addresses.
+target_compile_definitions(core PUBLIC LOG_LEVEL=1 LOG_REDIRECT=1 CONFIG_USE_USRSCTP=1)
+target_link_libraries(core PUBLIC CURL::libcurl MbedTLS::mbedtls MbedTLS::mbedx509 MbedTLS::mbedcrypto
+    libSRTP::srtp2 unofficial::usrsctp::usrsctp Opus::opus Threads::Threads)
+if(WIN32)
+    target_include_directories(core BEFORE PUBLIC core/compat/win)
+    target_compile_definitions(core PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
+        _WIN32_WINNT=0x0A00 WINVER=0x0A00 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS)
+endif()
+if(MSVC)
+    target_compile_options(core PUBLIC /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus /permissive- /EHsc>
+        $<$<COMPILE_LANGUAGE:C>:/experimental:c11atomics>)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
+    add_subdirectory(xbox)
+else()
+    if(WIN32)
+        target_link_libraries(core PUBLIC ws2_32 bcrypt crypt32)
+    endif()
+    add_executable(opennow-cli cli/main.cpp)
+    target_link_libraries(opennow-cli PRIVATE core)
+    enable_testing()
+    add_executable(core-test tests/core_test.cpp)
+    target_link_libraries(core-test PRIVATE core)
+    add_test(NAME core COMMAND core-test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()

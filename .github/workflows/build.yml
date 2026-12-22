@@ -1,0 +1,88 @@
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: core-tests, triplet: x64-windows-check }
+          - { name: xbox, triplet: x64-uwp-release }
+    name: ${{ matrix.name }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults: { run: { shell: pwsh } }
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-cache
+      VCPKG_DISABLE_METRICS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare vcpkg at the manifest's baseline
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          $baseline = (Get-Content vcpkg.json | ConvertFrom-Json).'builtin-baseline'
+          git -C $env:VCPKG_INSTALLATION_ROOT fetch -q origin $baseline
+          git -C $env:VCPKG_INSTALLATION_ROOT checkout -q -f $baseline
+          & "$env:VCPKG_INSTALLATION_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
+          restore-keys: vcpkg-${{ matrix.triplet }}-
+      - name: Install dependencies
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet ${{ matrix.triplet }} --overlay-triplets=triplets --x-install-root=vcpkg_installed
+          if ($LASTEXITCODE) { Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\buildtrees\*\*-err.log","$env:VCPKG_INSTALLATION_ROOT\buildtrees\*\*-out.log" | Where-Object Length -gt 0 | Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "==== $_"; Get-Content $_ -Tail 60 }; exit 1 }
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: .vcpkg-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Configure
+        run: |
+          $system = if ('${{ matrix.name }}' -eq 'xbox') { '-DCMAKE_SYSTEM_NAME=WindowsStore','-DCMAKE_SYSTEM_VERSION=10.0.22621.0',"-DAPPX_VERSION=0.0.${{ github.run_number }}.0" } else { @() }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 @system `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} "-DVCPKG_OVERLAY_TRIPLETS=$PWD/triplets" `
+            -DVCPKG_MANIFEST_INSTALL=OFF "-DVCPKG_INSTALLED_DIR=$PWD/vcpkg_installed"
+      - name: Build and test the core
+        if: matrix.name == 'core-tests'
+        run: |
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE) { exit 1 }
+          ctest --test-dir build -C Release --output-on-failure
+      - name: Build the Xbox package
+        if: matrix.name == 'xbox'
+        run: |
+          # Dev Mode consoles accept any self-signed certificate; it only has to match the manifest's publisher.
+          $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=OpenNOW Xbox Test' -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}')
+          $password = [guid]::NewGuid().ToString()
+          Export-PfxCertificate -Cert $cert -FilePath "$env:RUNNER_TEMP\test.pfx" -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          cmake --build build --config Release --parallel -- /p:GenerateAppxPackageOnBuild=true /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxBundle=Never `
+            "/p:AppxPackageDir=$PWD\out\" /p:AppxPackageSigningEnabled=true "/p:PackageCertificateKeyFile=$env:RUNNER_TEMP\test.pfx" "/p:PackageCertificatePassword=$password"
+          if ($LASTEXITCODE) { exit 1 }
+          Remove-Item "$env:RUNNER_TEMP\test.pfx"
+          Get-ChildItem out -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize -Wrap
+          $package = Get-ChildItem out -Recurse -Include *.msix, *.appx | Where-Object FullName -notmatch '\\Dependencies\\' | Select-Object -First 1
+          if (!$package) { throw 'No package was produced' }
+          Add-Type -A System.IO.Compression.FileSystem
+          $names = [IO.Compression.ZipFile]::OpenRead($package.FullName).Entries.FullName; $names
+          foreach ($need in 'OpenNOWXbox.exe', 'cacert.pem', 'AppxManifest.xml', 'AppxSignature.p7x') { if ($names -notcontains $need) { throw "Package is missing $need" } }
+          New-Item -ItemType Directory upload | Out-Null
+          Copy-Item $package.FullName upload\OpenNOWXbox.msix
+          Get-ChildItem out -Recurse -Include *VCLibs*.appx, *VCLibs*.msix | Where-Object FullName -match '\\x64\\' | Copy-Item -Destination upload
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'xbox'
+        with:
+          name: OpenNOWXbox-${{ github.run_number }}
+          path: upload
+          if-no-files-found: error

@@ -1,50 +1,30 @@
-#include <errno.h>
 #include <string.h>
-#include <sys/time.h>
-#include <sys/types.h>
-#include <time.h>
-#include <unistd.h>
 
+#include "../src/platform.h"
 #include "config.h"
-
-#if CONFIG_USE_LWIP
-#include "lwip/ip_addr.h"
-#include "lwip/netdb.h"
-#include "lwip/netif.h"
-#include "lwip/sys.h"
-#elif defined(__SWITCH__)
-#include <unistd.h>
-#include <netdb.h>
+#include "socket_compat.h"
+#ifdef _WIN32
+#include <windows.h>
 #else
-#include <ifaddrs.h>
-#include <net/if.h>
 #include <netdb.h>
-#include <sys/ioctl.h>
+#include <sys/time.h>
+#include <time.h>
 #endif
 
 #include "ports.h"
 #include "utils.h"
-#include <sys/select.h>
-extern int ps5_socket_close(int);
-extern int ps5_socket_select(int,fd_set*,fd_set*,fd_set*,struct timeval*);
-extern int ps5_socket_fcntl(int,int,...);
-extern int ps5_socket_ioctl(int,unsigned long,...);
-#define close ps5_socket_close
-#define select ps5_socket_select
-#define fcntl ps5_socket_fcntl
-#define ioctl ps5_socket_ioctl
 
 int ports_get_host_addr(Address* addr, const char* iface_prefix) {
   (void)iface_prefix;
   struct sockaddr_in remote = {0}, local = {0};
-  remote.sin_family=AF_INET; remote.sin_len=sizeof(remote);remote.sin_port=htons(53);
+  remote.sin_family=AF_INET; remote.sin_port=htons(53);
   /* UDP connect selects the route without sending a datagram. */
   remote.sin_addr.s_addr=htonl(0x01010101);
   int fd=socket(AF_INET,SOCK_DGRAM,0);
   if(fd<0)return -1;
   socklen_t size=sizeof(local);
   int ok=connect(fd,(struct sockaddr*)&remote,sizeof(remote))==0 && getsockname(fd,(struct sockaddr*)&local,&size)==0;
-  close(fd);
+  socket_close(fd);
   if(!ok)return -1;
   addr_set_family(addr,AF_INET);addr->sin=local;addr->sin.sin_port=0;return 1;
 }
@@ -87,25 +67,25 @@ int ports_resolve_addr(const char* host, Address* addr) {
 }
 
 uint32_t ports_get_epoch_time() {
+#ifdef _WIN32
+  FILETIME now;
+  GetSystemTimeAsFileTime(&now);
+  const uint64_t ticks = ((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime;
+  return (uint32_t)(ticks / 10000 - 11644473600000ULL);
+#else
   struct timeval tv;
   gettimeofday(&tv, NULL);
   return (uint32_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
-}
-
-uint32_t ports_get_monotonic_time(void) {
-#if CONFIG_USE_LWIP
-  return sys_now();
-#else
-  struct timespec time;
-  if (clock_gettime(CLOCK_MONOTONIC, &time) != 0)
-    return 0;
-  return (uint32_t)time.tv_sec * 1000 + (uint32_t)(time.tv_nsec / 1000000);
 #endif
 }
 
+uint32_t ports_get_monotonic_time(void) {
+  return (uint32_t)(opennow_clock_us() / 1000);
+}
+
 void ports_sleep_ms(int ms) {
-#if CONFIG_USE_LWIP
-  sys_msleep(ms);
+#ifdef _WIN32
+  Sleep(ms);
 #else
   usleep(ms * 1000);
 #endif
