@@ -50,7 +50,8 @@ Renderer::Renderer() {
     const D2D1_COLOR_F white{1,1,1,1};check_hresult(d2d_->CreateSolidColorBrush(&white,nullptr,brush_.put()));
     d2d_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     check_hresult(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(write_.put())));
-    large_=format(52,true);normal_=format(30);small_=format(22);
+    large_=format(52,true);normal_=format(30);small_=format(22);item_=format(30);
+    check_hresult(item_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)); // long titles are clipped, never cut mid-character
 }
 Renderer::~Renderer() {av_frame_free(&current_);}
 com_ptr<IDWriteTextFormat> Renderer::format(float size,bool bold) {
@@ -158,12 +159,14 @@ void Renderer::drawInterface(const opennow::Snapshot& v,unsigned selected) {
         break;
     case Screen::library:
         text(v.message,96,190,1500,normal_.get(),.85f,.87f,.9f);
-        for(unsigned i=0;i<v.games.size();++i) {
-            const float x=96+(i/12)*880.f,y=170+(i%12)*64.f;
+        // Two columns of 12; a page can hold up to 60 store versions, so follow the selection.
+        for(unsigned first=selected/24*24,i=first;i<v.games.size()&&i<first+24;++i) {
+            const unsigned slot=i-first;const float x=96+(slot/12)*880.f,y=170+(slot%12)*64.f;
             if(i==selected)rectangle(x-16,y-6,860,58,.2f,.45f,.12f);
-            text(std::string_view(v.games[i].title).substr(0,48),x,y,640,normal_.get(),1,1,1);
+            text(v.games[i].title,x,y,640,item_.get(),1,1,1);
             text(v.games[i].store,x+660,y+6,180,small_.get(),.65f,.68f,.75f);
         }
+        text(std::to_string(v.games.empty()?0:selected+1)+" / "+std::to_string(v.games.size()),1500,56,340,small_.get(),.6f,.63f,.7f);
         text("Page "+std::to_string(v.page+1)+(v.hasNext?"  (more: RB)":""),1500,84,340,small_.get(),.6f,.63f,.7f);
         help="A  Play     LB / RB  Page     Hold View  Sign out";break;
     case Screen::launching:

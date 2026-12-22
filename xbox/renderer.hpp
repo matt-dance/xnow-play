@@ -30,6 +30,6 @@ private:
     winrt::com_ptr<ID3D11VertexShader> vertex_;winrt::com_ptr<ID3D11PixelShader> pixel_;
     winrt::com_ptr<ID3D11Buffer> constants_;winrt::com_ptr<ID3D11SamplerState> sampler_;
     winrt::com_ptr<ID2D1DeviceContext> d2d_;winrt::com_ptr<ID2D1Bitmap1> canvas_;winrt::com_ptr<ID2D1SolidColorBrush> brush_;
-    winrt::com_ptr<IDWriteFactory> write_;winrt::com_ptr<IDWriteTextFormat> large_,normal_,small_;
+    winrt::com_ptr<IDWriteFactory> write_;winrt::com_ptr<IDWriteTextFormat> large_,normal_,small_,item_;
     AVFrame* current_=nullptr;bool viewFailed_=false;
 };
