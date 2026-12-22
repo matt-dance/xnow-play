@@ -13,7 +13,16 @@ set_source_files_properties(${LOGOS} PROPERTIES VS_DEPLOYMENT_CONTENT 1 VS_DEPLO
 set_source_files_properties(${CERTIFICATES} PROPERTIES VS_DEPLOYMENT_CONTENT 1 VS_DEPLOYMENT_LOCATION "")
 
 # Shaders become headers. Feature level 10.0 profiles run on every Xbox.
-find_program(FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" REQUIRED)
+if(NOT FXC)
+    set(KITS "$ENV{ProgramFiles\(x86\)}")
+    file(TO_CMAKE_PATH "${KITS}/Windows Kits/10/bin" KITS)
+    file(GLOB FXC_FOUND "${KITS}/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64/fxc.exe" "${KITS}/10.*/x64/fxc.exe")
+    if(NOT FXC_FOUND)
+        message(FATAL_ERROR "fxc.exe not found under ${KITS}; pass -DFXC=<path>")
+    endif()
+    list(GET FXC_FOUND 0 FXC_PATH)
+    set(FXC "${FXC_PATH}" CACHE FILEPATH "Shader compiler")
+endif()
 foreach(stage vs ps)
     string(TOUPPER ${stage} STAGE)
     set(header ${CMAKE_CURRENT_BINARY_DIR}/video_${stage}.h)
