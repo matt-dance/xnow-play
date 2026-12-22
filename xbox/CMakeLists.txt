@@ -1,4 +1,7 @@
-find_package(FFMPEG REQUIRED)
+# FFmpeg's own find module searches for Windows SDK libraries that WindowsApp already provides.
+find_path(FFMPEG_INCLUDE libavcodec/avcodec.h REQUIRED)
+find_library(AVCODEC avcodec REQUIRED)
+find_library(AVUTIL avutil REQUIRED)
 set(APPX_VERSION "0.0.1.0" CACHE STRING "Package version; CI raises it so Device Portal upgrades in place")
 configure_file(Package.appxmanifest.in ${CMAKE_CURRENT_BINARY_DIR}/Package.appxmanifest @ONLY)
 file(GLOB LOGOS CONFIGURE_DEPENDS Assets/*.png)
@@ -20,6 +23,5 @@ foreach(stage vs ps)
     target_sources(OpenNOWXbox PRIVATE ${header})
 endforeach()
 
-target_include_directories(OpenNOWXbox PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${FFMPEG_INCLUDE_DIRS})
-target_link_directories(OpenNOWXbox PRIVATE ${FFMPEG_LIBRARY_DIRS})
-target_link_libraries(OpenNOWXbox PRIVATE core ${FFMPEG_LIBRARIES} WindowsApp d3d11 dxgi d2d1 dwrite xaudio2 bcrypt ws2_32)
+target_include_directories(OpenNOWXbox PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${FFMPEG_INCLUDE})
+target_link_libraries(OpenNOWXbox PRIVATE core ${AVCODEC} ${AVUTIL} WindowsApp mfuuid strmiids d3d11 dxgi d2d1 dwrite xaudio2 bcrypt ws2_32)
