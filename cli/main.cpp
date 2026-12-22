@@ -58,15 +58,15 @@ void printQr(const std::string& text) {
 }
 }
 int main(int argc,char** argv) {
-    int seconds=30,choice=-1;std::string root="state";bool listRegions=false;std::vector<std::pair<std::string,std::string>> changes;
+    int seconds=30;std::string game;std::string root="state";bool listRegions=false;std::vector<std::pair<std::string,std::string>> changes;
     for(int i=1;i<argc;++i) {
         const std::string a=argv[i];
         if(a=="--seconds"&&i+1<argc)seconds=std::atoi(argv[++i]);
-        else if(a=="--game"&&i+1<argc)choice=std::atoi(argv[++i]);
+        else if(a=="--game"&&i+1<argc)game=argv[++i];
         else if(a=="--state"&&i+1<argc)root=argv[++i];
         else if(a=="--regions")listRegions=true;
         else if((a=="--height"||a=="--fps"||a=="--mbps"||a=="--codec"||a=="--region"||a=="--console")&&i+1<argc)changes.emplace_back(a,argv[++i]);
-        else {std::cout<<"usage: opennow-cli [--game N] [--seconds N] [--state DIR] [--regions]\n       [--height 720|1080|1440] [--fps 30|60|120] [--mbps 5-100] [--codec auto|h264|hevc] [--region NAME|auto] [--console s|x]\nSettings are remembered. Run from the repository root. Lists your library, or streams game N for a while to DIR/video.h264 or .hevc.\n";return a=="--help"?0:2;}
+        else {std::cout<<"usage: opennow-cli [--game NAME] [--seconds N] [--state DIR] [--regions]\n       [--height 720|1080|1440] [--fps 30|60|120] [--mbps 5-100] [--codec auto|h264|hevc] [--region NAME|auto] [--console s|x]\nSettings are remembered. Run from the repository root. Lists your library, or streams the first game whose title contains NAME to DIR/video.h264 or .hevc.\n";return a=="--help"?0:2;}
     }
     std::filesystem::create_directories(root);
 #ifndef _WIN32
@@ -110,8 +110,12 @@ int main(int argc,char** argv) {
             std::cout<<"Plan: "<<(s.limits.plan.loaded?s.limits.plan.tier:"unknown")<<"\n";
             for(const auto& row:settingRows(s.preferences,s.limits,s.regions))std::cout<<"  "<<row.name<<": "<<row.value<<"\n";
             for(std::size_t i=0;i<s.games.size();++i)std::cout<<i<<"  "<<s.games[i].title<<"  ["<<s.games[i].store<<"]\n";
-            if(choice<0)break;
-            if(static_cast<std::size_t>(choice)>=s.games.size()){std::cout<<"No game "<<choice<<"\n";result=2;break;}
+            if(game.empty())break;
+            // By name: the list is ordered by last played, so numbers change after every game.
+            const auto lower=[](std::string t){for(char& c:t)if(c>='A'&&c<='Z')c+=32;return t;};
+            std::size_t choice=0;while(choice<s.games.size()&&lower(s.games[choice].title).find(lower(game))==std::string::npos)++choice;
+            if(choice==s.games.size()){std::cout<<"No game matches "<<game<<"\n";result=2;break;}
+            std::cout<<"Playing "<<s.games[choice].title<<" ["<<s.games[choice].store<<"]\n";
             launched=true;app.launch(static_cast<unsigned>(choice));
         } else if(s.screen==Screen::streaming) {
             const auto now=std::chrono::steady_clock::now();

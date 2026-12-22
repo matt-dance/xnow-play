@@ -55,7 +55,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVCPKG_TARGET_TRIPLET=a
   -DCMAKE_TOOLCHAIN_FILE=.vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build build && build/core-test
 build/opennow-cli                        # sign in, then list your library
-build/opennow-cli --game 0 --seconds 30  # stream one game to state/video.h264
+build/opennow-cli --game "slime rancher" --seconds 30  # stream one game to state/video.h264
 build/opennow-cli --regions              # data centers and their delay
 build/opennow-cli --height 1440 --fps 120 --mbps 75   # remembered for the next game
 ffplay state/video.h264

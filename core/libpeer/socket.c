@@ -33,6 +33,17 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port) {
   struct sockaddr* sa;
   socklen_t sock_len;
 
+#ifdef _WIN32
+  // Winsock counts calls, so this is safe next to libcurl's own startup. Never undone: sockets may outlive any one owner.
+  static volatile LONG started;
+  WSADATA winsock;
+  if (InterlockedCompareExchange(&started, 1, 0) == 0 && WSAStartup(MAKEWORD(2, 2), &winsock) != 0) {
+    started = 0;
+    LOGE("WSAStartup failed");
+    return -1;
+  }
+#endif
+
   udp_socket->bind_addr.family = family;
   switch (family) {
     case AF_INET6:
@@ -119,8 +130,8 @@ int udp_socket_wait(UdpSocket* udp_socket, int timeout_ms) {
 #ifdef _WIN32
   // select() rounds short timeouts up to the 15.6 ms system tick, which would add that much input
   // lag whenever no packet is due. A high resolution timer keeps the 1 ms loop.
-  static __declspec(thread) HANDLE timer;
-  static __declspec(thread) WSAEVENT ready;
+  static _Thread_local HANDLE timer;
+  static _Thread_local WSAEVENT ready;
   if (!ready)
     ready = WSACreateEvent();
   if (!timer)
