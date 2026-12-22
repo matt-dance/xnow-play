@@ -47,7 +47,7 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 
 - `core/src`, `core/libpeer`: sign-in, catalog, sessions, signaling and WebRTC, from
   [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) at `403a630`. The first commit has those files
-  unmodified, so `git diff 70cccca -- core` shows every change. `app.cpp`, `platform.*`, `secure_store.*` and
+  unmodified, so `git diff efbc5b2 -- core` shows every change. `app.cpp`, `platform.*`, `secure_store.*` and
   `stream/media.*` are new here.
 - `core/compat/win`: small stand-ins for the POSIX headers.
 - `xbox`: the UWP app (Direct3D 11, FFmpeg D3D11VA, XAudio2).
