@@ -147,7 +147,7 @@ void plan() {
 void lifecycle() {
     FakeVideo video;FakeAudio audio;App app(video,audio,Device{});
     app.start();CHECK(eventually([&]{return app.snapshot().screen==Screen::signIn;}));
-    app.back();app.launch(0);app.page(1);app.measureRegions();CHECK(eventually([&]{return !app.snapshot().measuring;})); // harmless while signed out
+    app.back();app.launch(0,{});app.page(1);app.measureRegions();CHECK(eventually([&]{return !app.snapshot().measuring;})); // harmless while signed out
     app.shutdown();app.shutdown();
 }
 }
@@ -184,13 +184,17 @@ void preferences(const std::string& root) {
     CHECK(first.sync==SyncMode::vsync);
     {
         Preferences t=first;
-        change(t,Setting::lowLatencySync,1,x,{});CHECK(t.sync==SyncMode::vsync120);
-        change(t,Setting::lowLatencySync,1,x,{});CHECK(t.sync==SyncMode::vrr);
-        change(t,Setting::lowLatencySync,1,x,{});CHECK(t.sync==SyncMode::vsync);
+        change(t,Setting::sync,1,x,{});CHECK(t.sync==SyncMode::vsync120);
+        change(t,Setting::sync,1,x,{});CHECK(t.sync==SyncMode::vrr);
+        change(t,Setting::sync,1,x,{});CHECK(t.sync==SyncMode::vsync);
         // On a 60 Hz display, 120 Hz VSync is skipped and constrained back to VSync.
-        change(t,Setting::lowLatencySync,1,sixty,{});CHECK(t.sync==SyncMode::vrr);
-        change(t,Setting::lowLatencySync,1,sixty,{});CHECK(t.sync==SyncMode::vsync);
+        change(t,Setting::sync,1,sixty,{});CHECK(t.sync==SyncMode::vrr);
+        change(t,Setting::sync,1,sixty,{});CHECK(t.sync==SyncMode::vsync);
         t.sync=SyncMode::vsync120;constrain(t,sixty);CHECK(t.sync==SyncMode::vsync);
+        // Without tearing support every mode waits for the TV, so VRR is not offered.
+        const Limits fixed{{Console::seriesX,false,false},{}};
+        change(t,Setting::sync,1,fixed,{});CHECK(t.sync==SyncMode::vsync);
+        t.sync=SyncMode::vrr;constrain(t,fixed);CHECK(t.sync==SyncMode::vsync);
     }
     CHECK(savePreferences(path.c_str(),p)&&savePreferences(path.c_str(),p)&&loadPreferences(path.c_str(),x)==p);
     CHECK(loadPreferences(path.c_str(),basic).height==1080);

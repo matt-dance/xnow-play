@@ -9,7 +9,7 @@
 #include <vector>
 namespace opennow {
 enum class Console { seriesS, seriesX, other };
-struct Device { Console console=Console::other; bool display120=true; };
+struct Device { Console console=Console::other; bool display120=true,vrr=true; }; // vrr: frames can be shown without waiting for the TV
 // automatic: H.264 up to 1080p60, HEVC above it.
 enum class CodecChoice { automatic, h264, hevc };
 // Display presentation sync mode while streaming.
@@ -19,7 +19,7 @@ struct Preferences {
     CodecChoice codec=CodecChoice::automatic;
     std::string region;                       // empty: NVIDIA chooses
     int deadzone=8;                           // percent
-    bool vibration=true,stats=true;
+    bool vibration=true,stats=false;
     SyncMode sync=SyncMode::vsync;
     bool operator==(const Preferences&) const=default;
 };
@@ -27,7 +27,10 @@ struct Region { std::string name; unsigned latencyMs=0; bool operator==(const Re
 // Everything a choice depends on.
 struct Limits { Device device; Subscription plan; };
 enum class Preset { compatible, balanced, best, custom };
-enum class Setting { preset, resolution, frameRate, bitrate, codec, region, deadzone, vibration, stats, lowLatencySync, count };
+// In the order they are listed.
+enum class Setting { preset, resolution, frameRate, bitrate, codec, region, sync, stats, deadzone, vibration, count };
+// False for picture settings, which are part of the request for the next game.
+constexpr bool appliesInGame(Setting s) noexcept {return s>=Setting::sync;}
 
 int widthFor(int height) noexcept;
 bool usesHevc(const Preferences&) noexcept;
@@ -47,6 +50,7 @@ std::vector<SettingRow> settingRows(const Preferences&,const Limits&,const std::
 std::string settingHelp(Setting,const Preferences&,const Limits&);
 const char* consoleName(Console) noexcept;
 const char* syncModeName(SyncMode) noexcept;
+std::string planName(const Subscription&);  // "Ultimate"; empty until NVIDIA reports it
 Preferences loadPreferences(const char* path,const Limits&);
 bool savePreferences(const char* path,const Preferences&) noexcept;
 }

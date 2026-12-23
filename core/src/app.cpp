@@ -5,6 +5,7 @@
 #include "random.hpp"
 #include "secure_store.hpp"
 #include "stream/stream.hpp"
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -85,7 +86,11 @@ std::string newDeviceId() {
 }
 struct App::Worker {
     enum class Kind {signIn,signOut,launch,page,catalogMode,search,refresh,back,preferences,measure};
-    struct Command {Kind kind;int value=0;std::string text;};
+    struct Command {Kind kind;int value=0;std::string text;LibraryItem item;};
+    static bool isCatalog(const Command& c) noexcept {return c.kind==Kind::page||c.kind==Kind::catalogMode||c.kind==Kind::search||c.kind==Kind::refresh;}
+    static bool replacesCatalog(const Command& c) noexcept {return c.kind==Kind::launch||(isCatalog(c)&&c.kind!=Kind::page);}
+    static bool isTransition(const Command& c) noexcept {return c.kind==Kind::launch||c.kind==Kind::back;}
+    static LibraryItem item(const Game& g) {return {g.title,g.store,g.art,g.hero,g.owned};}
     Worker(VideoSink& v,AudioSink& a,const Device& d,Services services):services_(services),media(v,a),stream(media),
         login(request(),context(http),opennow_storage_file("account.bin")),
         cloud(request(),context(http),services.request?nullptr:Http::allowCloudEndpoint) {
@@ -101,12 +106,14 @@ struct App::Worker {
     char device[37]{};
     std::thread thread;std::atomic_bool quit{false};
     WakeSignal wake;
-    mutable std::mutex lock; // guards the fields down to `rumble`
+    mutable std::mutex lock; // guards the fields down to `gamesShown`
     std::condition_variable wakeCv;
     Snapshot view;Preferences wanted;std::deque<Command> commands;GamepadState pad;std::optional<Rumble> rumble;
+    bool interruptible=false;                                  // http is loading something the user may navigate away from
+    static constexpr std::uint64_t noGames=UINT64_MAX;std::uint64_t gamesShown=noGames; // which catalog page view.games holds
     // Worker thread only.
     Preferences preferences;Limits limits;std::uint64_t planDue=0;
-    std::string failure;bool libraryLoaded=false,browseLoaded=false,cleanupPending=false;
+    std::string failure,catalogError;int shownFps=-1;double receivedMbps=-1;bool libraryLoaded=false,browseLoaded=false,cleanupPending=false;
     CatalogMode catalogMode=CatalogMode::library;
     std::string searchQuery;
     std::string recordedId,recordedControl;
@@ -117,52 +124,58 @@ struct App::Worker {
         wake.signal();wakeCv.notify_one();
     }
     void show(Screen screen,const char* message) {std::lock_guard g(lock);view.screen=screen;view.message=message;}
-    void setCatalogLoading(bool loading,const char* msg="") {
+    // Runs requests that a newer command may cancel. The newer command is already queued when that happens.
+    template<class F> bool interruptibly(F&& requests) {
+        {std::lock_guard g(lock);http.cancelled=quit||std::any_of(commands.begin(),commands.end(),replacesCatalog);interruptible=true;}
+        requests();
         std::lock_guard g(lock);
-        view.catalogLoading=loading;
-        if(loading&&msg&&*msg)view.message=msg;
+        interruptible=false;const bool finished=!http.cancelled;
+        if(!quit)http.cancelled=false;
+        return finished;
+    }
+    // Drops catalog work the user has already moved on from. Call with the lock held.
+    void supersede() {
+        std::erase_if(commands,isCatalog);
+        if(interruptible)http.cancelled=true;
+    }
+    // Call with the lock held.
+    void showCatalogLoading() {
+        view.catalogLoading=true;view.catalogFailed=false;view.message.clear();view.games.clear();gamesShown=noGames;
     }
     CatalogSource activeSource() const noexcept {return catalogMode==CatalogMode::library?CatalogSource::library:CatalogSource::browse;}
     const CloudView& activeCatalog() const noexcept {return catalogMode==CatalogMode::library?cloud.library():cloud.view();}
+    void finishCatalog(bool finished,const CloudView& catalog,const char* fallback) {
+        catalogError.clear();
+        if(finished&&catalog.state!=CloudState::catalog)catalogError=*catalog.message?catalog.message:fallback;
+    }
     void loadLibrary(unsigned page,int direction) {
-        if(!libraryLoaded)show(Screen::loading,"Loading your library...");
-        else setCatalogLoading(true,"Loading your library...");
-        cloud.selectRegion(preferences.region.c_str());
-        cloud.loadPage(CatalogSource::library,page,login.cloudToken(),device,direction);
+        if(!libraryLoaded)show(Screen::loading,"Loading your games...");
+        const bool finished=interruptibly([&]{
+            cloud.selectRegion(preferences.region.c_str());
+            cloud.loadPage(CatalogSource::library,page,login.cloudToken(),device,direction);
+        });
         libraryLoaded=true;
-        setCatalogLoading(false);
-        if(cloud.library().state!=CloudState::catalog)
-            failure=*cloud.library().message?cloud.library().message:"Could not load your GeForce NOW library";
+        finishCatalog(finished,cloud.library(),"GeForce NOW did not return your library");
     }
     void loadBrowse(unsigned page,int direction) {
-        setCatalogLoading(true,"Loading GeForce NOW catalog...");
-        cloud.selectRegion(preferences.region.c_str());
-        if(catalogMode==CatalogMode::browse&&!browseLoaded&&page==0) {
-            cloud.load(login.cloudToken(),device,"",false);
-        } else {
-            cloud.loadPage(CatalogSource::browse,page,login.cloudToken(),device,direction);
-        }
+        const bool finished=interruptibly([&]{
+            cloud.selectRegion(preferences.region.c_str());
+            if(!browseLoaded&&page==0)cloud.load(login.cloudToken(),device,"",false);
+            else cloud.loadPage(CatalogSource::browse,page,login.cloudToken(),device,direction);
+        });
         browseLoaded=true;
-        setCatalogLoading(false);
-        if(cloud.view().state!=CloudState::catalog)
-            failure=*cloud.view().message?cloud.view().message:"Could not load the GeForce NOW catalog";
+        finishCatalog(finished,cloud.view(),"GeForce NOW did not return its catalog");
     }
     void runSearch(const std::string& query) {
-        searchQuery=query;
-        catalogMode=CatalogMode::search;
-        {std::lock_guard g(lock);view.catalogMode=catalogMode;view.searchQuery=searchQuery;}
-        if(query.empty()) {
-            browseLoaded=false;
-            setCatalogLoading(false);
-            return;
-        }
-        setCatalogLoading(true,"Searching GeForce NOW catalog...");
-        cloud.selectRegion(preferences.region.c_str());
-        cloud.load(login.cloudToken(),device,query.c_str(),false);
+        searchQuery=query;catalogMode=CatalogMode::search;catalogError.clear();
+        browseLoaded=false; // the browse catalog and search results share one slot
+        if(query.empty())return;
+        const bool finished=interruptibly([&]{
+            cloud.selectRegion(preferences.region.c_str());
+            cloud.load(login.cloudToken(),device,query.c_str(),false);
+        });
         browseLoaded=true;
-        setCatalogLoading(false);
-        if(cloud.view().state!=CloudState::catalog)
-            failure=*cloud.view().message?cloud.view().message:"Could not search the GeForce NOW catalog";
+        finishCatalog(finished,cloud.view(),"GeForce NOW did not answer the search");
     }
     void loadPlan(std::uint64_t now) {
         Subscription plan;
@@ -204,7 +217,7 @@ struct App::Worker {
         if(!std::memchr(r.id,0,sizeof(r.id))||!std::memchr(r.control,0,sizeof(r.control))||
            !cloud.adoptSession(r.id,r.control)){secureStore::remove(opennow_storage_file("session.bin"));return;}
         opennow_media_note("SESSION ending one left by an earlier run");
-        show(Screen::loading,"Ending the cloud session left running last time...");
+        show(Screen::loading,"Ending the game left running last time...");
         endSession();
     }
     void resetAccount() {
@@ -214,9 +227,9 @@ struct App::Worker {
         libraryLoaded=browseLoaded=cleanupPending=false;
         catalogMode=CatalogMode::library;searchQuery.clear();
         recordedId.clear();recordedControl.clear();
-        limits.plan={};planDue=0;failure.clear();stats.clear();
+        limits.plan={};planDue=0;failure.clear();catalogError.clear();stats.clear();shownFps=-1;receivedMbps=-1;
         std::lock_guard g(lock);
-        pad={};rumble.reset();view={};view.limits=limits;view.preferences=wanted;
+        pad={};rumble.reset();view={};gamesShown=noGames;view.limits=limits;view.preferences=wanted;
     }
     void handle(const Command& c) {
         const auto now=clockUs()/1000000;
@@ -230,9 +243,7 @@ struct App::Worker {
         case Kind::launch:
             if(authenticated&&idle&&failure.empty()&&c.value>=0) {
                 const auto& catalog=activeCatalog();
-                if(catalog.state==CloudState::catalog&&static_cast<unsigned>(c.value)<catalog.count) {
-                    show(Screen::launching,"Starting...");
-                    {std::lock_guard g(lock);view.title=catalog.games[c.value].title;}
+                if(catalog.state==CloudState::catalog&&static_cast<unsigned>(c.value)<catalog.count&&item(catalog.games[c.value])==c.item) {
                     // The saved choice stays as it is; only what NVIDIA is asked for is brought within the limits.
                     Preferences use=preferences;constrain(use,limits);
                     char note[128];std::snprintf(note,sizeof(note),"LAUNCH requested %dp%d %s %d Mb/s region=%s",use.height,use.fps,usesHevc(use)?"HEVC":"H.264",use.mbps,use.region.empty()?"auto":"manual");
@@ -254,16 +265,13 @@ struct App::Worker {
         case Kind::catalogMode:
             if(authenticated&&idle) {
                 failure.clear();
-                const auto nextMode=static_cast<CatalogMode>(c.value);
-                const bool changed=nextMode!=catalogMode;
+                const auto nextMode=static_cast<CatalogMode>(c.value);catalogError.clear();
                 catalogMode=nextMode;
-                {std::lock_guard g(lock);view.catalogMode=catalogMode;}
                 if(catalogMode==CatalogMode::library) {
                     if(!libraryLoaded||cloud.library().state!=CloudState::catalog)loadLibrary(0,1);
                 } else if(catalogMode==CatalogMode::browse) {
-                    if(changed||!browseLoaded||!searchQuery.empty()||cloud.view().state!=CloudState::catalog) {
+                    if(!browseLoaded||!searchQuery.empty()||cloud.view().state!=CloudState::catalog) {
                         searchQuery.clear();
-                        {std::lock_guard g(lock);view.searchQuery.clear();}
                         browseLoaded=false;
                         loadBrowse(0,1);
                     }
@@ -295,7 +303,8 @@ struct App::Worker {
         }
         case Kind::measure:
             if(authenticated&&idle&&failure.empty()&&(cloud.refreshRegions(login.cloudToken(),device)||cloud.network().count)) {
-                const unsigned measured=cloud.measureRegions(login.cloudToken(),device);
+                unsigned measured=0;
+                interruptibly([&]{measured=cloud.measureRegions(login.cloudToken(),device);});
                 char note[80];std::snprintf(note,sizeof(note),"REGIONS measured %u of %u",measured,cloud.network().count);opennow_media_note(note);
             }
             publish(clockUs()); // the delays and the end of measuring appear together
@@ -337,7 +346,7 @@ struct App::Worker {
             const auto& v=cloud.view();
             if(failure.empty()&&!cleanupPending) {
                 if(v.adsRequired) {
-                    failure="Your plan's queue requires watching ads, which this test app cannot play";endSession();
+                    failure="Your plan's queue plays ads, which this app cannot show. Start the game in the official GeForce NOW app instead";endSession();
                 } else if(v.state==CloudState::failed&&(v.launchError||*cloud.session().id)) {
                     // Transport and service messages can contain addresses. Keep them out of logs.
                     failure=v.message;opennow_media_note("LAUNCH failed");
@@ -346,7 +355,7 @@ struct App::Worker {
                     const auto& s=cloud.session().settings;char note[128];
                     std::snprintf(note,sizeof(note),"STREAM accepted %dx%d@%d codec=%d %d kbps",s.width,s.height,s.fps,static_cast<int>(s.codec()),s.bitrate_kbps);
                     opennow_media_note(note);
-                    lastFrames=lastBytes=lastShown=lastInputs=0;stats.clear();nextStats=now+1000000;
+                    lastFrames=lastBytes=lastShown=lastInputs=0;stats.clear();shownFps=-1;receivedMbps=-1;nextStats=now+1000000;
                     if(!stream.start(cloud.session(),device)){failure=stream.status();stream.stop();endSession();}
                 }
             }
@@ -377,42 +386,49 @@ struct App::Worker {
                 "%dx%d  dec %.0f  out %.0f fps  %.1f Mb/s  net %s  pipe %.1f ms (q %.1f d %.1f r %.1f)  in %.0f Hz  drops %u  aud %u",
                 media.decodedWidth.load(),media.decodedHeight.load(),(f-lastFrames)/seconds,(p-lastShown)/seconds,(b-lastBytes)*8/1e6/seconds,
                 net,qMs+dMs+rMs,qMs,dMs,rMs,(in-lastInputs)/seconds,media.queueDrops.load()+media.recoveryResets.load(),media.audioUnderruns.load());
-            stats=text;lastFrames=f;lastBytes=b;lastShown=p;lastInputs=in;nextStats=now+1000000;opennow_media_note(("STATS "+stats).c_str());
+            stats=text;shownFps=static_cast<int>((p-lastShown)/seconds+.5);receivedMbps=(b-lastBytes)*8/1e6/seconds;
+            lastFrames=f;lastBytes=b;lastShown=p;lastInputs=in;nextStats=now+1000000;opennow_media_note(("STATS "+stats).c_str());
         }
         const auto& l=login.view();const auto& c=cloud.view();
         std::lock_guard g(lock);
         view.canSignOut=l.canSignOut;view.signedIn=l.state==State::authenticated;view.inputReady=stream.inputReady();view.stats=stats;view.queuePosition=c.queuePosition;
         view.rttMs=stream.active()?stream.rttMs():-1;
         view.queueUs=media.queueUs.load();view.decodeUs=media.decodeUs.load();view.renderUs=media.renderUs.load();
-        view.catalogMode=catalogMode;view.searchQuery=searchQuery;
+        view.shownFps=shownFps;view.receivedMbps=receivedMbps;
+        // A request still waiting for this thread has already changed what the user sees. Do not flash the old state back.
+        const bool catalogPending=std::any_of(commands.begin(),commands.end(),isCatalog);
+        if(!catalogPending){view.catalogMode=catalogMode;view.searchQuery=searchQuery;view.catalogLoading=view.catalogFailed=false;}
         if(!view.signedIn) {
             const bool waiting=l.state==State::waiting;
             view.screen=l.state==State::requesting?Screen::starting:Screen::signIn;view.message=l.message;
             view.code=waiting?l.code:"";view.url=waiting?l.url:"";view.qrUrl=waiting?l.qrUrl:"";view.expiresIn=waiting?l.expiresIn:0;
-            view.games.clear();return;
+            view.games.clear();gamesShown=noGames;view.catalogLoading=view.catalogFailed=false;return;
         }
         view.code.clear();view.url.clear();view.qrUrl.clear();
         view.limits=limits;view.streamHeight=cloud.session().settings.height;view.streamFps=cloud.session().settings.fps;
-        const auto& network=cloud.network();view.regions.resize(network.count);
-        for(unsigned i=0;i<network.count;++i)view.regions[i]={network.names[i],network.latencyMs[i]};
-        if(!failure.empty()){view.screen=Screen::error;view.message=failure;return;}
-        if(cleanupPending){view.screen=Screen::loading;view.message="Ending the previous cloud session...";return;}
-        if(stream.active()){view.screen=media.frames?Screen::streaming:Screen::launching;view.message=stream.status();return;}
-        if(*cloud.session().id||c.state==CloudState::starting||c.state==CloudState::queued){view.screen=Screen::launching;view.message=c.message;return;}
-        if(catalogMode==CatalogMode::search&&searchQuery.empty()) {
-            view.screen=Screen::library;view.message="Type a title to search the GeForce NOW catalog";
-            view.page=0;view.hasNext=false;view.games.clear();return;
+        if(!stream.active()) {
+            const auto& network=cloud.network();view.regions.resize(network.count);
+            for(unsigned i=0;i<network.count;++i)view.regions[i]={network.names[i],network.latencyMs[i]};
         }
+        if(std::any_of(commands.begin(),commands.end(),isTransition))return;
+        if(!failure.empty()){view.screen=Screen::error;view.message=failure;return;}
+        if(cleanupPending){view.screen=Screen::loading;view.message="Ending the previous game...";return;}
+        if(stream.active()){view.games.clear();gamesShown=noGames;view.screen=media.frames?Screen::streaming:Screen::launching;view.message=stream.status();return;}
+        if(*cloud.session().id||c.state==CloudState::starting||c.state==CloudState::queued){view.screen=Screen::launching;view.message=c.message;return;}
         const auto& lib=activeCatalog();
-        if(lib.state!=CloudState::catalog){view.screen=Screen::loading;view.message=lib.message;return;}
-        view.screen=Screen::library;
-        if(lib.count)view.message.clear();
-        else if(catalogMode==CatalogMode::search)view.message="No games matched \""+searchQuery+"\"";
-        else if(catalogMode==CatalogMode::browse)view.message="No catalog games returned for this page";
-        else view.message="No games in this library. Add one on play.geforcenow.com or browse All Games";
-        view.page=lib.page;view.hasNext=lib.hasNext;
-        view.games.resize(lib.count);
-        for(unsigned i=0;i<lib.count;++i)view.games[i]={lib.games[i].title,lib.games[i].store,lib.games[i].art,lib.games[i].hero,lib.games[i].owned};
+        const bool idleSearch=catalogMode==CatalogMode::search&&searchQuery.empty();
+        if(!idleSearch&&catalogError.empty()&&lib.state!=CloudState::catalog){view.screen=Screen::loading;view.message=lib.message;return;}
+        view.screen=Screen::library;view.title.clear();
+        if(catalogPending)return;
+        if(idleSearch||!catalogError.empty()) {
+            view.catalogFailed=!idleSearch;view.message=catalogError;
+            view.page=0;view.hasNext=false;view.games.clear();gamesShown=noGames;return;
+        }
+        view.message.clear();view.page=lib.page;view.hasNext=lib.hasNext;
+        const std::uint64_t shown=lib.revision*2ull+(catalogMode==CatalogMode::library?1:0);
+        if(shown==gamesShown)return;
+        gamesShown=shown;view.games.resize(lib.count);
+        for(unsigned i=0;i<lib.count;++i)view.games[i]=item(lib.games[i]);
     }
     void run() {
         opennow_raise_thread_priority(1);
@@ -443,11 +459,40 @@ void App::start() {worker_->thread=std::thread([w=worker_.get()]{w->run();});}
 Snapshot App::snapshot() const {std::lock_guard g(worker_->lock);return worker_->view;}
 void App::signIn() {worker_->post(Worker::Kind::signIn);}
 void App::signOut() {worker_->post(Worker::Kind::signOut);}
-void App::launch(unsigned i) {worker_->post(Worker::Kind::launch,static_cast<int>(i));}
-void App::page(int d) {worker_->post(Worker::Kind::page,d);}
-void App::setCatalogMode(CatalogMode mode) {worker_->post(Worker::Kind::catalogMode,static_cast<int>(mode));}
-void App::search(const std::string& query) {worker_->post(Worker::Kind::search,0,query);}
-void App::refresh() {worker_->post(Worker::Kind::refresh);}
+// These change the snapshot at once: the worker may be busy for seconds, and the controller must not act on the old state.
+void App::launch(unsigned index,const LibraryItem& expected) {
+    auto& w=*worker_;
+    {
+        std::lock_guard g(w.lock);
+        if(w.view.screen!=Screen::library||w.view.catalogLoading)return;
+        w.supersede();w.commands.push_back({Worker::Kind::launch,static_cast<int>(index),{},expected});
+        w.view.screen=Screen::launching;w.view.title=expected.title;w.view.message="Starting...";w.view.queuePosition=-1;
+    }
+    w.wake.signal();w.wakeCv.notify_one();
+}
+void App::page(int d) {
+    auto& w=*worker_;
+    {std::lock_guard g(w.lock);w.commands.push_back({Worker::Kind::page,d});w.showCatalogLoading();}
+    w.wake.signal();w.wakeCv.notify_one();
+}
+void App::setCatalogMode(CatalogMode mode) {
+    auto& w=*worker_;
+    {std::lock_guard g(w.lock);w.supersede();w.commands.push_back({Worker::Kind::catalogMode,static_cast<int>(mode)});w.view.catalogMode=mode;w.showCatalogLoading();}
+    w.wake.signal();w.wakeCv.notify_one();
+}
+void App::search(const std::string& query) {
+    auto& w=*worker_;
+    {
+        std::lock_guard g(w.lock);w.supersede();w.commands.push_back({Worker::Kind::search,0,query});
+        w.view.catalogMode=CatalogMode::search;w.view.searchQuery=query;w.showCatalogLoading();
+    }
+    w.wake.signal();w.wakeCv.notify_one();
+}
+void App::refresh() {
+    auto& w=*worker_;
+    {std::lock_guard g(w.lock);w.supersede();w.commands.push_back({Worker::Kind::refresh});w.showCatalogLoading();}
+    w.wake.signal();w.wakeCv.notify_one();
+}
 void App::measureRegions() {
     {
         std::lock_guard g(worker_->lock);
@@ -465,7 +510,16 @@ void App::setPreferences(const Preferences& p) {
     }
     worker_->wake.signal();worker_->wakeCv.notify_one();
 }
-void App::back() {worker_->post(Worker::Kind::back);}
+void App::back() {
+    auto& w=*worker_;
+    {
+        std::lock_guard g(w.lock);w.commands.push_back({Worker::Kind::back});
+        if(w.view.screen==Screen::streaming||w.view.screen==Screen::launching) {
+            w.view.message=w.view.screen==Screen::streaming?"Ending your game...":"Cancelling...";w.view.screen=Screen::ending;
+        }
+    }
+    w.wake.signal();w.wakeCv.notify_one();
+}
 void App::input(const GamepadState& s) noexcept {
     bool wakeNeeded=false;
     {std::lock_guard g(worker_->lock);wakeNeeded=!(worker_->pad==s);worker_->pad=s;}
@@ -475,7 +529,7 @@ std::optional<Rumble> App::takeRumble() {std::lock_guard g(worker_->lock);auto r
 Media& App::media() noexcept {return worker_->media;}
 void App::shutdown() noexcept {
     if(!worker_||!worker_->thread.joinable())return;
-    worker_->quit=true;worker_->http.cancelled=true;
+    {std::lock_guard g(worker_->lock);worker_->quit=true;worker_->http.cancelled=true;}
     worker_->wake.signal();worker_->wakeCv.notify_one();
     worker_->thread.join();
 }

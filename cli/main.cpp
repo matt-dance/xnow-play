@@ -100,6 +100,7 @@ int main(int argc,char** argv) {
             else if(!s.code.empty()&&s.code!=code){code=s.code;printQr(s.qrUrl);std::cout<<"Or open "<<s.url<<" and enter "<<code<<std::endl;}
             else if(s.code.empty()&&!code.empty()){result=1;break;}
         } else if(s.screen==Screen::error){std::cout<<"FAILED: "<<s.message<<std::endl;result=1;break;}
+        else if(s.catalogFailed){std::cout<<"FAILED: "<<s.message<<std::endl;result=1;break;}
         else if(s.screen==Screen::library&&!launched&&(!s.limits.plan.loaded&&planWait++<250)){} // up to 5 s for the plan
         else if(s.screen==Screen::library&&listRegions) {
             if(!measured){measured=true;std::cout<<"Measuring data centers..."<<std::endl;app.measureRegions();continue;}
@@ -116,7 +117,7 @@ int main(int argc,char** argv) {
             std::size_t choice=0;while(choice<s.games.size()&&lower(s.games[choice].title).find(lower(game))==std::string::npos)++choice;
             if(choice==s.games.size()){std::cout<<"No game matches "<<game<<"\n";result=2;break;}
             std::cout<<"Playing "<<s.games[choice].title<<" ["<<s.games[choice].store<<"]\n";
-            launched=true;app.launch(static_cast<unsigned>(choice));
+            launched=true;app.launch(static_cast<unsigned>(choice),s.games[choice]);
         } else if(s.screen==Screen::streaming) {
             const auto now=std::chrono::steady_clock::now();
             if(streamEnd==std::chrono::steady_clock::time_point::max()){streamEnd=now+std::chrono::seconds(seconds);std::cout<<"Streaming"<<std::endl;}

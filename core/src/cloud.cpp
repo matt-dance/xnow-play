@@ -521,14 +521,14 @@ unsigned Cloud::measureRegions(const char* jwt,const char* device) noexcept {
     const std::uint64_t began=monotonicMs();
     unsigned measured=0;
     for(unsigned i=0;i<network_.count&&i<maxRegions;++i) {
-        network_.latencyMs[i]=0;
-        if(!began||monotonicMs()-began>12000)continue;
+        if(!began||monotonicMs()-began>12000){network_.latencyMs[i]=0;continue;}
         if(trust_&&!trust_(context_,regionOrigins_[i]))continue;
         char url[768];std::snprintf(url,sizeof(url),"%sv2/serverInfo",regionOrigins_[i]);
         // The request time excludes connection setup, like the desktop client's reused-connection HTTPS ping (OpenNOW#1287).
         const auto r=request_(context_,"GET",url,nullptr,jwt,device);
-        if(r.error||r.status<200||r.status>=300||!r.roundTripMs)continue;
-        network_.latencyMs[i]=r.roundTripMs;++measured;
+        if(r.error&&!std::strcmp(r.error,"Request cancelled"))break; // keep the earlier measurements
+        const bool usable=!r.error&&r.status>=200&&r.status<300&&r.roundTripMs;
+        network_.latencyMs[i]=usable?r.roundTripMs:0;measured+=usable;
     }
     return measured;
 }

@@ -45,7 +45,7 @@ void constrain(Preferences& p,const Limits& limits) {
     if(!validRegionName(p.region.c_str()))p.region.clear();
     fit(p,limits);
     if(p.codec==CodecChoice::h264&&(p.height>1080||p.fps>60))p.codec=CodecChoice::automatic;
-    if(p.sync==SyncMode::vsync120&&!limits.device.display120)p.sync=SyncMode::vsync;
+    if((p.sync==SyncMode::vsync120&&!limits.device.display120)||(p.sync==SyncMode::vrr&&!limits.device.vrr))p.sync=SyncMode::vsync;
 }
 Preferences presetFor(Preset preset,const Limits& limits,const Preferences& keep) {
     Preferences p=keep;p.codec=CodecChoice::automatic;
@@ -107,14 +107,10 @@ void change(Preferences& p,Setting setting,int direction,const Limits& limits,co
     case Setting::deadzone:p.deadzone=std::clamp(p.deadzone+step*2,0,30);break;
     case Setting::vibration:p.vibration=!p.vibration;break;
     case Setting::stats:p.stats=!p.stats;break;
-    case Setting::lowLatencySync: {
-        const SyncMode modes120[]={SyncMode::vsync,SyncMode::vsync120,SyncMode::vrr};
-        const SyncMode modes60[]={SyncMode::vsync,SyncMode::vrr};
-        const SyncMode* list=limits.device.display120?modes120:modes60;
-        const int n=limits.device.display120?3:2;
-        int at=0;for(int i=0;i<n;++i)if(list[i]==p.sync){at=i;break;}
-        p.sync=list[(at+step+n)%n];
-        break;
+    case Setting::sync: {
+        const auto offered=[&](SyncMode m){return m==SyncMode::vsync120?limits.device.display120:m!=SyncMode::vrr||limits.device.vrr;};
+        int at=static_cast<int>(p.sync);do at=(at+step+3)%3;while(!offered(static_cast<SyncMode>(at)));
+        p.sync=static_cast<SyncMode>(at);break;
     }
     case Setting::count:break;
     }
@@ -125,35 +121,33 @@ StreamSettings streamSettings(const Preferences& p) noexcept {
     s.quality=QualityMode::original;s.network=NetworkPolicy::fixed;return s;
 }
 const char* consoleName(Console c) noexcept {return c==Console::seriesS?"Xbox Series S":c==Console::seriesX?"Xbox Series X":"This device";}
-const char* syncModeName(SyncMode m) noexcept {
-    switch(m) {
-    case SyncMode::vsync:return "VSync (Tear-Free)";
-    case SyncMode::vsync120:return "120 Hz VSync (Tear-Free)";
-    case SyncMode::vrr:return "VRR / Uncapped (Fastest)";
-    }
-    return "VSync (Tear-Free)";
+const char* syncModeName(SyncMode m) noexcept {return m==SyncMode::vsync120?"VSync at 120 Hz":m==SyncMode::vrr?"VRR (fastest)":"VSync";}
+std::string planName(const Subscription& plan) {
+    std::string name=plan.loaded?plan.tier:"";
+    for(std::size_t i=1;i<name.size();++i)if(name[i]>='A'&&name[i]<='Z'&&name[i-1]!=' ')name[i]+=32;
+    return name;
 }
 std::vector<SettingRow> settingRows(const Preferences& p,const Limits& limits,const std::vector<Region>& regions) {
     const char* presets[]={"Most compatible","Balanced","Best","Custom"};
     std::string region="Automatic";
     if(!p.region.empty()) {
-        region=p.region+"  (not offered now)";
-        for(const auto& r:regions)if(r.name==p.region)region=r.name+(r.latencyMs?"  "+std::to_string(r.latencyMs)+" ms":"");
+        region=p.region+" (not offered now)";
+        for(const auto& r:regions)if(r.name==p.region)region=r.name+(r.latencyMs?" ("+std::to_string(r.latencyMs)+" ms)":"");
     }
     const std::string codec=p.codec==CodecChoice::automatic?std::string("Automatic (")+(usesHevc(p)?"HEVC)":"H.264)"):codecName(p.codec);
     return {{"Preset",presets[static_cast<int>(currentPreset(p,limits))]},{"Resolution",std::to_string(widthFor(p.height))+" x "+std::to_string(p.height)},
         {"Frame rate",std::to_string(p.fps)+" FPS"},{"Maximum bitrate",std::to_string(p.mbps)+" Mb/s"},{"Video codec",codec},{"Data center",region},
-        {"Stick dead zone",std::to_string(p.deadzone)+"%"},{"Vibration",p.vibration?"On":"Off"},{"Stream statistics",p.stats?"Shown":"Hidden"},
-        {"Display sync",syncModeName(p.sync)}};
+        {"Display sync",syncModeName(p.sync)},{"Stream statistics",p.stats?"Shown":"Hidden"},
+        {"Stick dead zone",std::to_string(p.deadzone)+"%"},{"Vibration",p.vibration?"On":"Off"}};
 }
 std::string settingHelp(Setting setting,const Preferences& p,const Limits& limits) {
     switch(setting) {
     case Setting::preset:return std::string("Starting points for ")+consoleName(limits.device.console)+". Changing anything below makes it Custom.";
-    case Setting::resolution:return "Up to 1440p on this kind of connection. The console scales the picture to your TV.";
+    case Setting::resolution:return "How sharp the stream is. 1440p is the most this app can request. Your Xbox scales it to fit the TV.";
     case Setting::frameRate:
-        if(!limits.device.display120)return "120 FPS needs a 120 Hz mode, which the console does not report for this display.";
+        if(!limits.device.display120)return "120 FPS needs a 120 Hz TV mode, and your Xbox does not report one for this TV.";
         if(!subscriptionAllows(limits.plan,1280,720,120))return "Your plan does not include 120 FPS.";
-        return "120 FPS switches the display to 120 Hz while you play, if it can.";
+        return "Higher is smoother and responds faster. 120 FPS switches the TV to 120 Hz while you play.";
     case Setting::bitrate: {
         const int tenths=(p.mbps*45+5)/10; // 1 Mb/s is 0.45 GB per hour
         return "The most the stream may use: up to "+std::to_string(tenths/10)+"."+std::to_string(tenths%10)+" GB per hour. Lower it if the picture breaks up.";
@@ -161,13 +155,13 @@ std::string settingHelp(Setting setting,const Preferences& p,const Limits& limit
     case Setting::codec:return "H.264 stops at 1080p60 on Xbox. HEVC goes higher and looks better at the same bitrate.";
     case Setting::region:return "Nearer is usually better. X measures the delay to each data center.";
     case Setting::deadzone:return "Raise it if the camera drifts. Lower it for finer aim.";
-    case Setting::vibration:return "Pass cloud controller rumble motors through to your Xbox controller.";
-    case Setting::stats:return "Show the live FPS, bitrate, network RTT, and decode latency overlay while playing.";
-    case Setting::lowLatencySync:
-        if(p.sync==SyncMode::vsync120)return "Keeps a 120 Hz TV at 120 Hz even on 60 FPS streams to halve VSync wait with zero tearing.";
-        if(p.sync==SyncMode::vrr)return "Presents immediately as each decoded frame arrives. Tear-free on VRR/FreeSync TVs; may tear on fixed-refresh TVs.";
-        if(!limits.device.display120)return "Standard tear-free VSync with 1-frame low-latency queue. 120 Hz VSync is unavailable because this display does not report 120 Hz.";
-        return "Standard tear-free VSync with 1-frame low-latency queue. Switch to 120 Hz VSync to halve VSync wait without tearing.";
+    case Setting::vibration:return "Let games rumble your controller.";
+    case Setting::stats:return "Show frame rate, delay and bitrate along the top while you play. Leave it hidden for the lowest delay.";
+    case Setting::sync:
+        if(p.sync==SyncMode::vsync120)return "No tearing. The TV refreshes twice as often, so even 60 FPS games respond sooner.";
+        if(p.sync==SyncMode::vrr)return "Least delay: each frame is shown the moment it is ready. Turn on VRR in your Xbox settings too, or the picture may tear.";
+        if(!limits.device.display120)return "No tearing. VSync at 120 Hz responds sooner, but your Xbox does not report a 120 Hz mode for this TV.";
+        return "No tearing. VSync at 120 Hz also avoids tearing and responds sooner on this TV.";
     default:return "";
     }
 }

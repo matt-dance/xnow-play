@@ -24,12 +24,13 @@ struct Sinks:VideoSink,AudioSink {
 struct Server {
     std::atomic_uint64_t seconds{100};
     std::atomic_uint deletes{0};
-    unsigned launches=0;
-    std::atomic_bool secondUser{false};
+    std::atomic_uint launches{0};
+    std::atomic_bool secondUser{false},catalogDown{false},hold{false};
     static std::uint64_t clock(void* ctx){return static_cast<Server*>(ctx)->seconds.load()*1000000ull;}
     static Response request(void* ctx,const char* method,const char* address,const char* body,const char*,const char*) {
         auto& self=*static_cast<Server*>(ctx);
         const std::string_view url(address);
+        while(self.hold)std::this_thread::sleep_for(std::chrono::milliseconds(1));
         // Synchronous requests and background refresh own separate buffers.
         thread_local std::string buffer;
         auto json=[](std::string text,long status=200){
@@ -43,11 +44,12 @@ struct Server {
         if(url.ends_with("/userinfo"))return json(self.secondUser?R"({"sub":"B"})":R"({"sub":"A"})");
         if(url.ends_with("/client_token")||url.ends_with("/serverInfo")||url.ends_with("/nettestsession"))return json("{}");
         if(url.ends_with("/serviceUrls"))return json(R"({"gfnServiceInfo":{"gfnServiceEndpoints":[{"idpId":"PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg","streamingServiceUrl":"https://test.geforcenow.com/"}]}})");
+        if(url.ends_with("/graphql")&&self.catalogDown)return {503};
         if(url.ends_with("/graphql"))return json(std::string(R"({"data":{"apps":{"items":[{"title":")")+(self.secondUser?"Beta":"Alpha")+
             R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
         if(url.find("/subscriptions?")!=url.npos)return json(self.secondUser?R"({"membershipTier":"FREE"})":R"({"membershipTier":"ULTIMATE"})");
         if(std::string_view(method)=="DELETE") {
-            CHECK(url.ends_with("/leftover")); // never delete an expired queue or another user's session
+            CHECK(url.ends_with("/leftover")||url.ends_with("/seat4")); // never delete an expired queue or another user's session
             return {++self.deletes==1?503L:204L};
         }
         if(url.find("/v2/session?")!=url.npos) {
@@ -58,7 +60,7 @@ struct Server {
         }
         if(url.ends_with("/seat1"))return {404};
         if(url.ends_with("/seat2"))return json(R"({"requestStatus":{"statusCode":1},"session":{"status":"finished","sessionId":"seat2"}})");
-        if(url.ends_with("/seat4"))return {503};
+        if(url.ends_with("/seat4")||url.ends_with("/seat5"))return {503};
         std::fprintf(stderr,"Unexpected test URL %s\n",address);std::abort();
     }
 };
@@ -86,7 +88,7 @@ int main() {
         waitFor(app,[](const Snapshot& v){return !v.code.empty();});++server.seconds;
     };
     login();
-    waitFor(app,[](const Snapshot& v){return v.message=="Ending the previous cloud session...";});
+    waitFor(app,[](const Snapshot& v){return v.message=="Ending the previous game...";});
     CHECK(server.deletes==1&&std::filesystem::exists(path));
     server.seconds+=10;
     auto first=screen(app,Screen::library);
@@ -101,10 +103,31 @@ int main() {
     app.search("Alpha");
     auto searched=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::search&&v.searchQuery=="Alpha"&&!v.catalogLoading&&!v.games.empty();});
     CHECK(searched.games[0].title=="Alpha");
+    // While a request is in flight the old games are gone, so a press cannot start one of them.
+    server.hold=true;app.setCatalogMode(CatalogMode::browse);
+    for(int i=0;i<20;++i) {
+        const auto v=app.snapshot();CHECK(v.catalogMode==CatalogMode::browse&&v.catalogLoading&&v.games.empty()&&v.screen==Screen::library);
+        app.launch(0,first.games[0]);std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    server.hold=false;
+    waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::browse&&!v.catalogLoading&&!v.games.empty();});
+    CHECK(server.launches==0);
+    // A catalog failure stays inside its tab.
+    server.catalogDown=true;app.refresh();
+    auto failed=waitFor(app,[](const Snapshot& v){return v.catalogFailed;});
+    CHECK(failed.screen==Screen::library&&!failed.message.empty()&&failed.games.empty()&&!failed.catalogLoading);
     app.setCatalogMode(CatalogMode::library);
-    waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.games.empty();});
+    waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.catalogFailed&&!v.games.empty();});
+    app.setCatalogMode(CatalogMode::browse);waitFor(app,[](const Snapshot& v){return v.catalogFailed;});
+    server.catalogDown=false;app.refresh();
+    waitFor(app,[](const Snapshot& v){return !v.catalogFailed&&!v.catalogLoading&&!v.games.empty();});
+    app.setCatalogMode(CatalogMode::library);
+    waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.catalogLoading&&!v.games.empty();});
+    // Only the game that was on screen can start.
+    app.launch(0,{"Another game","Steam","","",true});CHECK(app.snapshot().screen==Screen::launching);
+    screen(app,Screen::library);CHECK(server.launches==0);
     auto queue=[&](const char* id){
-        app.launch(0);
+        app.launch(0,app.snapshot().games.at(0));CHECK(app.snapshot().screen==Screen::launching&&app.snapshot().title=="Alpha");
         waitFor(app,[](const Snapshot& v){return v.queuePosition==4;});
         std::vector<unsigned char> bytes;
         CHECK(secureStore::read(path,bytes,4096)&&bytes.size()>sizeof(old));
@@ -115,21 +138,25 @@ int main() {
         CHECK(!std::filesystem::exists(path));
         app.back();screen(app,Screen::library);
     }
-    app.launch(0);screen(app,Screen::error);
+    app.launch(0,app.snapshot().games.at(0));screen(app,Screen::error);
     app.back();screen(app,Screen::library);
     queue("seat4");
+    server.hold=true;app.back();CHECK(app.snapshot().screen==Screen::ending);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));CHECK(app.snapshot().screen==Screen::ending);
+    server.hold=false;screen(app,Screen::library);CHECK(server.deletes==3&&!std::filesystem::exists(path));
+    queue("seat5");
     server.seconds+=61; // refresh rejected while the first user has a queued session
     auto signedOut=screen(app,Screen::signIn);
     CHECK(signedOut.games.empty()&&signedOut.title.empty()&&!signedOut.limits.plan.loaded);
     server.secondUser=true;login();
     auto second=screen(app,Screen::library);
     CHECK(second.games.size()==1&&second.games[0].title=="Beta"&&std::string_view(second.limits.plan.tier)=="FREE");
-    CHECK(server.deletes==2&&std::filesystem::exists(path));
+    CHECK(server.deletes==3&&std::filesystem::exists(path));
     app.shutdown();
     opennow_close_log();
     std::ifstream file(root/"app.log");
     std::string log((std::istreambuf_iterator<char>(file)),{});
-    CHECK(log.find("LAUNCH failed")!=log.npos&&log.find("192.0.2.1")==log.npos&&log.find("seat4")==log.npos);
+    CHECK(log.find("LAUNCH failed")!=log.npos&&log.find("192.0.2.1")==log.npos&&log.find("seat5")==log.npos);
     file.close();
     std::filesystem::remove_all(root);
 }

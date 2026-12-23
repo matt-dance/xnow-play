@@ -16,7 +16,7 @@
 #include <thread>
 #include <vector>
 namespace opennow {
-enum class Screen { starting, signIn, loading, library, launching, streaming, error };
+enum class Screen { starting, signIn, loading, library, launching, streaming, ending, error };
 enum class CatalogMode { library, browse, search };
 struct LibraryItem { std::string title,store,art,hero; bool owned=false; bool operator==(const LibraryItem&) const=default; };
 struct Snapshot {
@@ -26,13 +26,15 @@ struct Snapshot {
     unsigned expiresIn=0;
     CatalogMode catalogMode=CatalogMode::library;
     std::string searchQuery;
-    bool catalogLoading=false;
-    std::vector<LibraryItem> games;      // library / browse / search
+    bool catalogLoading=false;           // set from the request, so old games can never be picked for new ones
+    bool catalogFailed=false;            // message says why; refresh() tries again
+    std::vector<LibraryItem> games;      // library / browse / search; empty while loading or streaming
     unsigned page=0;bool hasNext=false;
     std::string title;                   // launching, streaming
     int queuePosition=-1;
     std::string stats;                   // streaming
-    int rttMs=-1;                        // streaming
+    int rttMs=-1,shownFps=-1;            // streaming; -1 until measured
+    double receivedMbps=-1;
     unsigned queueUs=0,decodeUs=0,renderUs=0;
     int streamHeight=0,streamFps=0;      // what NVIDIA accepted
     bool inputReady=false,signedIn=false,canSignOut=false;
@@ -56,7 +58,7 @@ public:
     Snapshot snapshot() const;
     void signIn();
     void signOut();
-    void launch(unsigned index);
+    void launch(unsigned index,const LibraryItem& expected); // ignored unless the catalog still has it there
     void page(int direction);
     void setCatalogMode(CatalogMode);
     void search(const std::string& query);
