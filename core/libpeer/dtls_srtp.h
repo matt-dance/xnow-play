@@ -63,6 +63,7 @@ typedef struct DtlsSrtp {
   DtlsSrtpRole role;
   DtlsSrtpState state;
   int initialized;
+  int fingerprint_error_logged;
 
   char local_fingerprint[DTLS_SRTP_FINGERPRINT_LENGTH];
   char remote_fingerprint[DTLS_SRTP_FINGERPRINT_LENGTH];

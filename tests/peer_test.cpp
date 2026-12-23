@@ -9,6 +9,9 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);std::exit(1);}}while(0)
 namespace {
 struct Side {
@@ -60,4 +63,9 @@ int main() {
     CHECK(connect(false));std::puts("connected and exchanged data");
     CHECK(!connect(true));std::puts("wrong fingerprint refused");
     peer_deinit();
+    opennow_close_log();
+    CHECK(std::filesystem::file_size("peer-test.log")<65536);
+    std::ifstream file("peer-test.log");
+    const std::string log((std::istreambuf_iterator<char>(file)),{});
+    CHECK(log.find("DTLS certificate fingerprint mismatch")!=std::string::npos);
 }

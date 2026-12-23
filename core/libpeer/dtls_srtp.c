@@ -154,6 +154,7 @@ int dtls_srtp_init(DtlsSrtp* dtls_srtp, DtlsSrtpRole role, void* user_data) {
       MBEDTLS_TLS_SRTP_UNSET};
 
   dtls_srtp->role = role;
+  dtls_srtp->fingerprint_error_logged = 0;
   dtls_srtp->state = DTLS_SRTP_STATE_INIT;
   dtls_srtp->user_data = user_data;
   dtls_srtp->udp_send = dtls_srtp_udp_send;
@@ -450,14 +451,19 @@ int dtls_srtp_handshake(DtlsSrtp* dtls_srtp, Address* addr) {
     dtls_srtp_x509_digest(remote_crt, dtls_srtp->actual_remote_fingerprint);
 
     if (strncmp(dtls_srtp->remote_fingerprint, dtls_srtp->actual_remote_fingerprint, DTLS_SRTP_FINGERPRINT_LENGTH) != 0) {
-      LOGE("Actual and Expected Fingerprint mismatch: %s %s",
-           dtls_srtp->remote_fingerprint,
-           dtls_srtp->actual_remote_fingerprint);
+      // The connection loop can poll the same failed handshake until its timeout.
+      if (!dtls_srtp->fingerprint_error_logged) {
+        LOGE("DTLS certificate fingerprint mismatch");
+        dtls_srtp->fingerprint_error_logged = 1;
+      }
       return -1;
     }
 
   } else {
-    LOGE("no remote fingerprint");
+    if (!dtls_srtp->fingerprint_error_logged) {
+      LOGE("no remote fingerprint");
+      dtls_srtp->fingerprint_error_logged = 1;
+    }
     return -1;
   }
 
@@ -468,6 +474,7 @@ int dtls_srtp_handshake(DtlsSrtp* dtls_srtp, Address* addr) {
 }
 
 void dtls_srtp_reset_session(DtlsSrtp* dtls_srtp) {
+  dtls_srtp->fingerprint_error_logged = 0;
   if (!dtls_srtp->initialized) {
     dtls_srtp->state = DTLS_SRTP_STATE_INIT;
     return;
