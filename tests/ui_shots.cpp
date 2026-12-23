@@ -42,14 +42,18 @@ struct Canvas {
     }
     void shot(const char* name,const Snapshot& view,const UiState& ui,bool artwork=true) {
         Interface screen(d2d.get(),write.get());std::uint64_t now=10000000;
-        for(int frame=0;frame<50;++frame,now+=16667) { // long enough for every movement to finish
+        // Starting, ending and failing keep the picture of the game that was chosen in the library.
+        const bool chosen=view.screen==Screen::launching||view.screen==Screen::ending||view.screen==Screen::error;
+        auto before=view;before.screen=Screen::library;
+        for(int frame=0;frame<(chosen?100:50);++frame,now+=16667) { // long enough for every movement to finish
+            const auto& shown=chosen&&frame<50?before:view;
             if(frame==1&&artwork) {
-                const auto wanted=screen.artwork(view,ui);unsigned seed=0;
+                const auto wanted=screen.artwork(shown,ui);unsigned seed=0;
                 for(const auto& url:wanted)if(++seed%7!=0)screen.addArt(url,art(static_cast<unsigned>(std::hash<std::string>{}(url)%97),url.find("hero")!=std::string::npos),wanted);
             }
             d2d->BeginDraw();
             const D2D1_COLOR_F game{.23f,.33f,.27f,1};d2d->Clear(&game);
-            screen.draw(view,ui,now);check_hresult(d2d->EndDraw());
+            screen.draw(shown,ui,now);check_hresult(d2d->EndDraw());
         }
         save(name);
     }

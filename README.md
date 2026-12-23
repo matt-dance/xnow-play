@@ -1,7 +1,6 @@
-# OpenNOW Xbox test app
+# OpenNOW for Xbox
 
-An unofficial GeForce NOW client for Xbox Series X|S in Dev Mode. This first version exists to prove the
-hard parts: sign in, pick a game, and play it with sound and a controller.
+An unofficial GeForce NOW client for Xbox Series X|S in Dev Mode, built around the controller and low input delay.
 
 Not affiliated with NVIDIA or Microsoft. It identifies itself to GeForce NOW as a Windows browser, as the other
 OpenNOW clients do, so use it at your own account's risk.
@@ -13,25 +12,31 @@ OpenNOW clients do, so use it at your own account's risk.
 2. Download `OpenNOWXbox-<n>` from the latest successful run under **Actions** and unzip it.
 3. Open `https://<console address>:11443` in a browser, choose **Add** on the Home page, select
    `OpenNOWXbox.msix`, then add the `VCLibs` file as a dependency.
-4. Start **OpenNOW Xbox Test** from Dev Home. A newer build installs over the old one and keeps your sign-in.
+4. Start **OpenNOW** from Dev Home. Builds up to 18 are listed as **OpenNOW Xbox Test**. A newer build installs over
+   the old one and keeps your sign-in.
 
-| Button | Action |
+## Controls
+
+| Button | In the menus |
 | --- | --- |
-| D-pad or left stick | Move through the six-column cover grid |
-| A | Sign in, play the selected game |
-| B | Cancel the queue, leave an error, or sign out when login recovery offers it |
-| Menu (library) | Settings |
-| LB / RB | Previous / next library page |
-| Hold View + Menu | Leave the game and end the cloud session |
-| Hold View (library) | Sign out |
+| D-pad or left stick | Move; hold to keep moving |
+| A / B | Play or select / back |
+| LB / RB | Switch between My games, All games, Search and Settings |
+| LT / RT | Previous / next page of games |
+| X / Y | Details of the selected game / Search |
+| View / Menu | Account and sign-out / Settings |
 
-The library shows up to two rows of six games. Move down to scroll within a page. LB and RB fetch adjacent
-pages. The focused title and store appear above the grid. You can launch while covers load. Missing artwork
-falls back to a text tile. Cover requests go to NVIDIA's image host without account credentials.
+| Button | While playing |
+| --- | --- |
+| Tap View + Menu | Quick Menu: delay, frame rate, statistics, Display sync, end the game |
+| Hold View + Menu (1.5 s) | End the game and the cloud session |
+
+Everything else goes to the game. While the Quick Menu is open, the game sees a controller at rest. Games can be
+started while covers load. Covers come from NVIDIA's image host and are requested without your credentials.
 
 ## Settings
 
-Changes are saved at once and used by the next game you start.
+Changes are saved at once. Picture settings apply to the next game you start, the others right away.
 
 | Setting | Values |
 | --- | --- |
@@ -41,10 +46,19 @@ Changes are saved at once and used by the next game you start.
 | Maximum bitrate | 5 to 100 Mb/s |
 | Video codec | Automatic, H.264 (up to 1080p60), HEVC |
 | Data center | Automatic, or any NVIDIA offers your account, with measured delay |
-| Also | Stick dead zone, vibration, stream statistics |
+| Display sync | VSync, VSync at 120 Hz, VRR |
+| Also | Stream statistics, stick dead zone, vibration |
 
 Only choices that the console, display and GeForce NOW plan allow can be selected. The presets are starting points
-that have not been measured on hardware yet. 120 FPS asks the console for a 120 Hz mode while a game is on screen.
+that have not been measured on hardware yet.
+
+**Display sync** decides how soon a frame reaches the TV. It does not change the picture quality of the stream.
+
+- **VSync**: no tearing, works on every TV.
+- **VSync at 120 Hz**: no tearing. The TV refreshes twice as often, so frames wait less, even in 60 FPS games. Listed
+  only when the TV reports a 120 Hz mode.
+- **VRR**: least delay, because each frame is shown when it is ready. Unless VRR is on in the TV and in the console's
+  settings, the picture can tear.
 
 **Logs:** in Device Portal, open File Explorer > LocalAppData > OpenNOW.Xbox.Test > LocalState > `opennow.log`.
 `opennow.log.prev` is the run before. Logs leave out tokens, session IDs and addresses.
@@ -82,8 +96,9 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 ## Known limits
 
 - Up to 1440p120 SDR, stereo. 4K and HDR need NVIDIA's native protocol, which is not ported yet.
-- No keyboard, mouse or search.
+- No keyboard or mouse.
 - One controller.
+- If the console resets its graphics driver while the app runs, the app has to be started again.
 - Plans whose queue shows ads cannot start a game, because the app does not play them.
 - If the app is killed, it retries cleanup of its recorded session when the owner signs back in.
   It does not stop sessions discovered on other devices.

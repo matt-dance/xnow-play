@@ -7,8 +7,8 @@
   <Identity Name="OpenNOW.Xbox.Test" Publisher="CN=OpenNOW Xbox Test" Version="@APPX_VERSION@" ProcessorArchitecture="x64" />
   <mp:PhoneIdentity PhoneProductId="6f0d3a52-7c1e-4b0e-9a55-3f1c2d9e8b71" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
   <Properties>
-    <DisplayName>OpenNOW Xbox Test</DisplayName>
-    <PublisherDisplayName>OpenNOW Xbox Test</PublisherDisplayName>
+    <DisplayName>OpenNOW</DisplayName>
+    <PublisherDisplayName>OpenNOW</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
@@ -17,7 +17,7 @@
   <Resources><Resource Language="en-US" /></Resources>
   <Applications>
     <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="OpenNOWXbox.App">
-      <uap:VisualElements DisplayName="OpenNOW Xbox Test" Description="GeForce NOW streaming test app"
+      <uap:VisualElements DisplayName="OpenNOW" Description="Unofficial GeForce NOW client"
                           BackgroundColor="#0E0F13" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
         <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#0E0F13" />

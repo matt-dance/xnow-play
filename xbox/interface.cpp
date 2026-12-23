@@ -3,6 +3,7 @@
 #include "library_grid.hpp"
 #include "vendor/qrcodegen.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
@@ -51,6 +52,8 @@ const opennow::Region* dataCenter(const Snapshot& v) {
     return best;
 }
 std::string picture(const opennow::Preferences& p) {return number(p.height)+"p at "+number(p.fps)+" FPS";}
+// Some messages come as phrases; on these screens they stand on their own.
+std::string sentence(std::string text) {if(!text.empty()&&std::isalnum(static_cast<unsigned char>(text.back())))text+='.';return text;}
 std::string firstLetter(const std::string& title) {return title.empty()||static_cast<unsigned char>(title[0])>=0x80?"":title.substr(0,1);}
 const opennow::LibraryItem* selectedGame(const Snapshot& v,const UiState& ui) {return ui.selected<v.games.size()?&v.games[ui.selected]:nullptr;}
 }
@@ -318,8 +321,7 @@ void Interface::dock(const Snapshot& v,const UiState& ui) {
         does={{{Glyph::a},"Play"},{{Glyph::x},"Details"}};pages();
         if(ui.tab==ConsoleTab::search)moves.push_back({{Glyph::b},"Keyboard"});else does.push_back({{Glyph::y},"Search"});
     } else if(!v.catalogLoading) {
-        does={{{Glyph::a},v.catalogFailed?"Try again":"All games"},{{Glyph::y},"Search"}};
-        if(!v.catalogFailed&&ui.tab==ConsoleTab::allGames)does.erase(does.begin());
+        does={{{Glyph::y},"Search"}}; // the notice itself says what A does
     }
     hints(does,left,y+h/2);hints(moves,right,y+h/2,Align::right);
 }
@@ -349,7 +351,7 @@ void Interface::gameGrid(const Snapshot& v,const UiState& ui,bool featured,float
     const auto count=static_cast<unsigned>(v.games.size());if(!count)return;
     const unsigned at=std::min(ui.selected,count-1);const float target=focus?consoleGrid::firstRow(at,featured)*rowPitch:0;
     if(scroll_<0)scroll_=target;else {scroll_+=(target-scroll_)*ease_;if(std::abs(target-scroll_)<.4f)scroll_=target;}
-    const Box view{tray.x+2,y-12,tray.w-4,tray.y+tray.h-14-(y-12)};const auto clip=rect(view);
+    const Box view{tray.x+2,y-12,tray.w-4,tray.y+tray.h-18-(y-12)};const auto clip=rect(view);
     d2d_->PushAxisAlignedClip(&clip,D2D1_ANTIALIAS_MODE_ALIASED);
     const auto place=[&](unsigned i){const auto c=consoleGrid::cellOf(i,featured);return Box{contentX+c.col*(tileW+gap),y+c.row*rowPitch,c.colSpan*tileW+(c.colSpan-1)*gap,tileH};};
     const unsigned rows=consoleGrid::totalRows(count,featured),first=static_cast<unsigned>(scroll_/rowPitch);
@@ -370,7 +372,7 @@ void Interface::catalog(const Snapshot& v,const UiState& ui) {
     text(mine?"My games":"All games",{contentX,headerY,800,58},headline_,ink);
     if(v.page||v.hasNext)text("Page "+number(static_cast<int>(v.page+1)),{contentX+contentW-300,headerY,300,58},small_,muted,Align::right);
     if(v.catalogLoading)skeleton(gridY,2,true);
-    else if(v.catalogFailed)notice("Could not load games",v.message,{{{Glyph::a},"Try again"}},420);
+    else if(v.catalogFailed)notice("Could not load games",sentence(v.message),{{{Glyph::a},"Try again"}},420);
     else if(!v.games.empty())gameGrid(v,ui,featuredGrid(v,ui),gridY,true);
     else if(mine)notice("No games in your library yet","Games you own appear here once their store is linked to your GeForce NOW account. You can also look through everything GeForce NOW offers.",{{{Glyph::a},"All games"}},400);
     else notice("No games here","GeForce NOW did not list any games.",{},420);
@@ -395,7 +397,7 @@ void Interface::search(const Snapshot& v,const UiState& ui) {
     }
     constexpr float labelY=516,rowY=568;
     if(v.catalogLoading){text("Searching for "+quoted,{contentX,labelY,1200,40},item_,ink);skeleton(rowY,1,false);}
-    else if(v.catalogFailed)notice("Could not search",v.message,{{{Glyph::y},"Try again"}},620);
+    else if(v.catalogFailed)notice("Could not search",sentence(v.message),{{{Glyph::y},"Try again"}},620);
     else if(!v.games.empty()) {
         text("Results for "+quoted,{contentX,labelY,1100,40},item_,ink);
         text("Move down to choose a game",{contentX+contentW-500,labelY,500,40},small_,muted,Align::right);
@@ -445,9 +447,9 @@ void Interface::details(const Snapshot& v,unsigned selected) {
     }
     gradient({x,y+art*.4f,w,art*.6f+1},0,panel.with(0),panel);
     const float inner=w-96;
-    text(game.title,{x+48,y+art-20,inner,132},large_,ink);
+    text(game.title,{x+48,y+art+(measure(game.title,large_)>inner?-44.f:28.f),inner,150},large_,ink);
     text(game.owned?"In your library on "+game.store:game.store,{x+48,y+art+122,inner,40},label_,game.owned?mint:ink);
-    text("Plays at "+::picture(v.preferences)+", up to "+number(v.preferences.mbps)+" Mb/s",{x+48,y+art+164,inner,40},small_,muted);
+    text("Plays in "+::picture(v.preferences)+", up to "+number(v.preferences.mbps)+" Mb/s",{x+48,y+art+164,inner,40},small_,muted);
     hints({{{Glyph::a},"Play"},{{Glyph::b},"Close"}},x+48,y+h-52);
     close();
 }
@@ -462,7 +464,7 @@ void Interface::account(const Snapshot& v,unsigned focus) {
     close();
 }
 void Interface::message(const Snapshot& v) {
-    constexpr float w=1200;std::string heading;std::string_view body=v.message;std::vector<Hint> actions;bool waiting=true;
+    constexpr float w=1200;std::string heading;std::vector<Hint> actions;bool waiting=true;
     switch(v.screen) {
     case Screen::launching:heading=v.title.empty()?"Starting your game":v.title;actions={{{Glyph::b},"Cancel"}};break;
     case Screen::ending:heading=v.title.empty()?"One moment":v.title;break;
@@ -476,7 +478,7 @@ void Interface::message(const Snapshot& v) {
     if(v.screen==Screen::launching&&v.queuePosition>0) {
         text("Number "+number(v.queuePosition)+" in the queue",{messageX,y,w,50},title_,warn);y+=54;
     }
-    text(body,{messageX,y,900,110},body_,v.screen==Screen::error?ink:muted);y+=waiting?64.f:120.f;
+    text(v.screen==Screen::error?sentence(v.message):v.message,{messageX,y,900,110},body_,v.screen==Screen::error?ink:muted);y+=waiting?64.f:120.f;
     if(waiting){busy(messageX,y,520);y+=56;}
     if(!actions.empty()){hints(actions,messageX,y+24);y+=80;}
     if(v.screen==Screen::launching)hints({{{Glyph::view,Glyph::menu},"Press both while playing for the Quick Menu. Hold them to end the game."}},messageX,bottom-24);
@@ -484,7 +486,7 @@ void Interface::message(const Snapshot& v) {
 void Interface::signIn(const Snapshot& v) {
     if(v.code.empty()) {
         text("Sign in to GeForce NOW",{messageX,360,1200,80},large_,ink);
-        text(v.message,{messageX,450,900,110},body_,muted);hints({{{Glyph::a},"Get a sign-in code"}},messageX,590);return;
+        text(sentence(v.message),{messageX,450,900,110},body_,muted);hints({{{Glyph::a},"Get a sign-in code"}},messageX,590);return;
     }
     constexpr float w=940;
     text("Sign in to GeForce NOW",{messageX,210,w,80},large_,ink);
