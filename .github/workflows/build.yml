@@ -62,6 +62,9 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           ctest --test-dir build -C Release --output-on-failure
           if ($LASTEXITCODE) { exit 1 }
+      - name: Draw the screens
+        if: matrix.name == 'core-tests' && !cancelled()
+        run: |
           & build\Release\ui-shots.exe screens
           if ($LASTEXITCODE) { exit 1 }
       - name: Build the Xbox package
@@ -88,7 +91,7 @@ jobs:
           Copy-Item $package.FullName upload\OpenNOWXbox.msix
           Get-ChildItem out -Recurse -Include *VCLibs*.appx, *VCLibs*.msix | Where-Object FullName -match '\\x64\\' | Copy-Item -Destination upload
       - uses: actions/upload-artifact@v4
-        if: matrix.name == 'core-tests'
+        if: matrix.name == 'core-tests' && !cancelled()
         with:
           name: screens-${{ github.run_number }}
           path: screens

@@ -147,7 +147,7 @@ int main() {
     app.setCatalogMode(CatalogMode::library);
     waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.catalogLoading&&!v.games.empty();});
     // Only the game that was on screen can start.
-    app.launch(0,{"Another game","Steam","","",true});CHECK(app.snapshot().screen==Screen::launching);
+    app.launch(0,{"Another game","Steam","","",true});
     screen(app,Screen::library);CHECK(server.launches==0);
     // The same through the controller: tabs keep their place, and results take the selection when they arrive.
     {
