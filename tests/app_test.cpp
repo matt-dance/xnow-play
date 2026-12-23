@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Exercise the real app worker, login refresh, cloud parser and store without an NVIDIA account.
 #include "app.hpp"
+#include "../xbox/navigation.hpp"
 #include "platform.h"
 #include "secure_store.hpp"
 #include <chrono>
@@ -72,6 +73,28 @@ template<class F> Snapshot waitFor(App& app,F ready) {
     }
     std::fprintf(stderr,"Timed out: %s\n",app.snapshot().message.c_str());std::exit(1);
 }
+// The controller, one press at a time.
+struct Pad {
+    App& app;Navigation nav;std::uint64_t now=1000000;
+    bool hold(const Snapshot& v,std::uint16_t buttons,std::uint64_t us=16000){GamepadState s;s.connected=true;s.buttons=buttons;now+=us;return nav.update(v,s,now,app);}
+    bool press(const Snapshot& v,std::uint16_t buttons){hold(v,buttons);return hold(v,0);}
+    bool press(std::uint16_t buttons){hold(app.snapshot(),buttons);return hold(app.snapshot(),0);}
+};
+void quickMenu(App& app) {
+    Pad pad{app};const auto& ui=pad.nav.ui();
+    Snapshot game;game.screen=Screen::streaming;game.signedIn=true;
+    CHECK(pad.hold(game,0)&&pad.hold(game,padMenu)&&!ui.quickMenu);
+    CHECK(!pad.press(game,padView|padMenu)&&ui.quickMenu);
+    CHECK(pad.press(game,padB)&&!ui.quickMenu);
+    pad.press(game,padView|padMenu);pad.press(game,padUp);
+    CHECK(ui.quickRow==static_cast<unsigned>(QuickRow::endGame));
+    pad.press(game,padA);CHECK(ui.dialog==Dialog::endGame&&ui.dialogFocus==0);
+    CHECK(!pad.press(game,padA)&&ui.dialog==Dialog::none&&ui.quickMenu); // keeps playing unless chosen
+    CHECK(pad.press(game,padView|padMenu)&&!ui.quickMenu);
+    pad.hold(game,padView|padMenu);pad.hold(game,padView|padMenu,700000);CHECK(ui.exitHold>.4f&&ui.exitHold<.5f);
+    CHECK(!pad.hold(game,padView|padMenu,900000)&&!ui.quickMenu);
+    CHECK(!pad.hold(game,padView|padMenu,900000)); // ends it once
+}
 Snapshot screen(App& app,Screen target){return waitFor(app,[=](const Snapshot& v){return v.screen==target;});}
 }
 int main() {
@@ -126,6 +149,20 @@ int main() {
     // Only the game that was on screen can start.
     app.launch(0,{"Another game","Steam","","",true});CHECK(app.snapshot().screen==Screen::launching);
     screen(app,Screen::library);CHECK(server.launches==0);
+    // The same through the controller: tabs keep their place, and results take the selection when they arrive.
+    {
+        Pad pad{app};const auto& ui=pad.nav.ui();
+        const auto settled=[&]{waitFor(app,[](const Snapshot& v){return !v.catalogLoading;});pad.press(0);};
+        pad.press(padRB);CHECK(ui.tab==ConsoleTab::allGames);settled();
+        pad.press(padMenu);CHECK(ui.tab==ConsoleTab::settings);pad.press(padB);CHECK(ui.tab==ConsoleTab::allGames);settled();
+        pad.press(padY);CHECK(ui.tab==ConsoleTab::search&&!ui.searchOnResults);settled();
+        pad.press(padA);CHECK(ui.searchInput=="Q");pad.press(padY);settled();CHECK(ui.searchOnResults&&app.snapshot().searchQuery=="Q");
+        pad.press(padX);CHECK(ui.dialog==Dialog::details);pad.press(padB);CHECK(ui.dialog==Dialog::none);
+        pad.press(padView);CHECK(ui.dialog==Dialog::account&&ui.dialogFocus==0);pad.press(padA);
+        CHECK(ui.dialog==Dialog::none&&app.snapshot().signedIn);
+        pad.press(padB);pad.press(padB);CHECK(ui.tab==ConsoleTab::myGames);settled();
+        quickMenu(app);screen(app,Screen::library);CHECK(server.launches==0);
+    }
     auto queue=[&](const char* id){
         app.launch(0,app.snapshot().games.at(0));CHECK(app.snapshot().screen==Screen::launching&&app.snapshot().title=="Alpha");
         waitFor(app,[](const Snapshot& v){return v.queuePosition==4;});

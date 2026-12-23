@@ -61,6 +61,9 @@ jobs:
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE) { exit 1 }
           ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE) { exit 1 }
+          & build\Release\ui-shots.exe screens
+          if ($LASTEXITCODE) { exit 1 }
       - name: Build the Xbox package
         if: matrix.name == 'xbox'
         run: |
@@ -84,6 +87,12 @@ jobs:
           New-Item -ItemType Directory upload | Out-Null
           Copy-Item $package.FullName upload\OpenNOWXbox.msix
           Get-ChildItem out -Recurse -Include *VCLibs*.appx, *VCLibs*.msix | Where-Object FullName -match '\\x64\\' | Copy-Item -Destination upload
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'core-tests'
+        with:
+          name: screens-${{ github.run_number }}
+          path: screens
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: matrix.name == 'xbox'
         with:

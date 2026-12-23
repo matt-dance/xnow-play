@@ -13,6 +13,7 @@ Http::Http() noexcept {
         buffer_ = static_cast<char*>(std::calloc(limit+1,1));
 }
 Http::~Http() {
+    if (easy_) curl_easy_cleanup(easy_);
     if (buffer_) { secureErase(buffer_,limit+1); std::free(buffer_); }
     curl_global_cleanup();
 }
@@ -53,7 +54,9 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     }
     if((bearer&&std::strlen(bearer)>16384)||(device&&std::strlen(device)>240))
         return {0,nullptr,0,"Oversized HTTP header value"};
-    auto* easy = curl_easy_init();
+    if (self.easy_) curl_easy_reset(self.easy_); // drops the options, keeps the connections
+    else self.easy_ = curl_easy_init();
+    auto* easy = self.easy_;
     if (!easy) return {0,nullptr,0,"Could not create HTTPS request"};
     curl_slist* headers = nullptr;
     bool headersOk = true;
@@ -128,7 +131,7 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
         std::snprintf(note,sizeof(note),"HTTP curl=%d os_errno=%ld %s",static_cast<int>(result),osError,curl_easy_strerror(result));
         opennow_media_note(note);
     }
-    curl_easy_cleanup(easy);
+    curl_easy_reset(easy); // it still points at the headers
     // curl duplicates header strings; clear the bearer before freeing its list.
     for (auto* h=headers; h; h=h->next) if (h->data) secureErase(h->data,std::strlen(h->data));
     curl_slist_free_all(headers); secureErase(authorization,sizeof(authorization));

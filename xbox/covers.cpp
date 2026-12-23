@@ -3,6 +3,7 @@
 #include "cloud.hpp"
 #include "platform.h"
 #include <algorithm>
+#include <utility>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Storage.Streams.h>
@@ -37,43 +38,69 @@ bool decode(Cover& cover,const opennow::Response& response) {
 }
 }
 
-Covers::Covers():thread_([this]{run();}) {}
+Covers::Covers() {for(auto& w:workers_)w.thread=std::thread([this,&w]{run(w);});}
 Covers::~Covers() {
-    {std::lock_guard guard(lock_);quit_=true;http_.cancelled=true;}
-    wake_.notify_one();thread_.join();
+    {std::lock_guard guard(lock_);quit_=true;for(auto& w:workers_)w.http.cancelled=true;}
+    wake_.notify_all();
+    for(auto& w:workers_)w.thread.join();
 }
-void Covers::request(std::deque<std::string> urls) {
-    {std::lock_guard guard(lock_);http_.cancelled=true;pending_=std::move(urls);ready_.clear();}
-    wake_.notify_one();
+void Covers::want(std::vector<std::string> urls) {
+    {
+        std::lock_guard guard(lock_);
+        if(urls.empty()){attempts_.clear();ready_.clear();}
+        std::erase_if(urls,[&](const std::string& url) {
+            const auto a=attempts_.find(url);
+            return (a!=attempts_.end()&&a->second.failed)||std::any_of(ready_.begin(),ready_.end(),[&](const Cover& c){return c.url==url;});
+        });
+        wanted_=std::move(urls);
+        for(auto& w:workers_)if(!w.url.empty()&&std::find(wanted_.begin(),wanted_.end(),w.url)==wanted_.end())w.http.cancelled=true;
+    }
+    wake_.notify_all();
 }
 bool Covers::take(Cover& cover) {
     std::lock_guard guard(lock_);
     if(ready_.empty())return false;
     cover=std::move(ready_.front());ready_.pop_front();return true;
 }
-void Covers::run() {
+void Covers::run(Worker& self) {
     try {winrt::init_apartment();}
     catch(const winrt::hresult_error&){opennow_media_note("ART image service unavailable");return;}
-    bool warned=false;
-    for(;;) {
-        Cover cover;
-        {
-            std::unique_lock guard(lock_);
-            wake_.wait(guard,[this]{return quit_||!pending_.empty();});
-            if(quit_)break;
-            cover.url=std::move(pending_.front());pending_.pop_front();
-            http_.cancelled=false;
+    std::unique_lock guard(lock_);
+    while(!quit_) {
+        // The first one wanted that no other worker has and that is not waiting to be tried again.
+        const auto now=Clock::now();auto retry=Clock::time_point::max();const std::string* next=nullptr;
+        for(const auto& url:wanted_) {
+            if(std::any_of(workers_.begin(),workers_.end(),[&](const Worker& w){return w.url==url;}))continue;
+            const auto a=attempts_.find(url);
+            if(a!=attempts_.end()&&a->second.next>now){retry=std::min(retry,a->second.next);continue;}
+            next=&url;break;
         }
-        if(!opennow::artworkUrl(cover.url.c_str()))continue;
-        const auto response=opennow::Http::request(&http_,"GET",cover.url.c_str(),nullptr,nullptr,nullptr);
-        bool ok=false;
-        try {if(!http_.cancelled)ok=decode(cover,response);}
-        catch(const winrt::hresult_error&) {} // unsupported image, keep the title tile
-        catch(const std::bad_alloc&) {}
-        std::lock_guard guard(lock_);
-        if(http_.cancelled)continue;
+        if(!next) {
+            if(retry==Clock::time_point::max())wake_.wait(guard);else wake_.wait_until(guard,retry);
+            continue;
+        }
+        Cover cover;cover.url=self.url=*next;self.http.cancelled=false;
+        guard.unlock();
+        bool ok=false,again=false;
+        if(opennow::artworkUrl(cover.url.c_str())) {
+            const auto response=opennow::Http::request(&self.http,"GET",cover.url.c_str(),nullptr,nullptr,nullptr);
+            again=response.error||response.status>=500||response.status==429;
+            try {if(!self.http.cancelled)ok=decode(cover,response);}
+            catch(const winrt::hresult_error&) {} // unsupported image, keep the title tile
+            catch(const std::bad_alloc&) {}
+        }
+        guard.lock();
+        const auto url=std::exchange(self.url,{});
+        if(!ok&&self.http.cancelled){wake_.notify_all();continue;} // it may have become wanted again meanwhile
         if(ok)ready_.push_back(std::move(cover));
-        else if(!warned){warned=true;opennow_media_note("ART cover unavailable, using title tiles");}
+        else {
+            auto& a=attempts_[url];
+            if(again&&++a.count<3){a.next=Clock::now()+std::chrono::milliseconds(500*a.count*a.count);continue;}
+            a.failed=true;
+            if(!warned_){warned_=true;opennow_media_note("ART cover unavailable, using title tiles");}
+        }
+        std::erase(wanted_,url);
     }
+    guard.unlock();
     winrt::uninit_apartment();
 }

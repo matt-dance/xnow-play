@@ -19,6 +19,7 @@ public:
 private:
     static constexpr std::size_t limit = 2 * 1024 * 1024;
     char* buffer_ = nullptr;
+    CURL* easy_ = nullptr; // kept, so requests to the same host share one TLS connection
     std::size_t size_ = 0;
     char cloudOrigins_[64][272]{};
     unsigned cloudOriginCount_=0;

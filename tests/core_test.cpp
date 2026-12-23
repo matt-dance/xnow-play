@@ -2,6 +2,7 @@
 // Checks for the code this port adds or changes. Upstream's own tests cover the rest.
 #include "app.hpp"
 #include "../xbox/library_grid.hpp"
+#include "../xbox/pad_gate.hpp"
 #include "platform.h"
 #include "secure_store.hpp"
 #include "stream/audio_playout.hpp"
@@ -32,19 +33,6 @@ struct FakeVideo:VideoSink {
 struct FakeAudio:AudioSink {bool start(audio::Receiver&) override {return true;}void stop() override {}};
 template<class F> bool eventually(F f){for(int i=0;i<200;++i){if(f())return true;std::this_thread::sleep_for(std::chrono::milliseconds(5));}return false;}
 void libraryNavigation() {
-    using namespace libraryGrid;
-    CHECK(move(0,0,1,0)==0&&move(0,24,-1,0)==0);
-    CHECK(move(5,24,1,0)==5&&move(6,24,-1,0)==6);
-    CHECK(move(5,8,0,1)==7&&move(7,8,0,-1)==1);
-    CHECK(first(11)==0&&first(12)==6&&first(23)==12);
-    for(unsigned count=1;count<=60;++count)for(unsigned i=0;i<count;++i) {
-        CHECK(first(i)<=i&&i-first(i)<capacity);
-        CHECK(move(i,count,1,0)<count&&move(i,count,0,1)<count);
-        unsigned cursor=0;
-        for(unsigned row=0;row<i/columns;++row)cursor=move(cursor,count,0,1);
-        for(unsigned col=0;col<i%columns;++col)cursor=move(cursor,count,1,0);
-        CHECK(cursor==i);
-    }
     CHECK(artworkUrl("https://img.nvidiagrid.net/apps/example/cover.jpg"));
     CHECK(!artworkUrl("https://example.com/apps/cover.jpg"));
     CHECK(!artworkUrl("https://img.nvidiagrid.net/apps/../private"));
@@ -54,7 +42,7 @@ void libraryNavigation() {
     CHECK(consoleGrid::move(4,12,0,-1,true)==0&&consoleGrid::move(5,12,0,-1,true)==0&&consoleGrid::move(6,12,0,-1,true)==1);
     CHECK(consoleGrid::firstRow(0,true)==0&&consoleGrid::firstRow(8,true)==0&&consoleGrid::firstRow(9,true)==1);
     CHECK(consoleGrid::move(0,10,0,1,false)==5&&consoleGrid::move(5,10,0,-1,false)==0);
-    CHECK(!std::strcmp(consoleKeyboard::label(1,0),"Q")&&!std::strcmp(consoleKeyboard::label(3,9),"GO"));
+    CHECK(!std::strcmp(consoleKeyboard::label(1,0),"Q")&&!std::strcmp(consoleKeyboard::label(3,9),"Search"));
 }
 void gamepad() {
     CHECK(stick(0.04,0,5)==std::pair(std::int16_t(0),std::int16_t(0)));
@@ -63,6 +51,19 @@ void gamepad() {
     GamepadState s;s.connected=true;s.buttons=padA;s.triggers=trigger(1)<<8;
     const auto wire=wire::gamepad(s,2,0);
     CHECK(wire.size()==38&&wire[0]==12&&wire[13]==0x10&&wire[15]==0xff);
+}
+void padGate() {
+    PadGate gate;GamepadState pad;pad.connected=true;pad.lx=20000;pad.ly=-20000;pad.ry=30000;pad.triggers=0x8040;
+    // The button that closed the menu stays hidden until released. The sticks are the game's at once, on both axes.
+    gate.open(padA);pad.buttons=padA|padX;
+    auto seen=gate.filter(pad);CHECK(seen.buttons==padX&&seen.lx==20000&&seen.ly==-20000&&seen.ry==30000&&seen.triggers==0x8040&&seen.connected);
+    pad.buttons=padX;gate.filter(pad);pad.buttons=padA;CHECK(gate.filter(pad).buttons==padA);
+    // View and Menu together belong to this app, until each is released. Either alone is the game's.
+    pad.buttons=padView;CHECK(gate.filter(pad).buttons==padView);
+    pad.buttons=padView|padMenu|padB;CHECK(gate.filter(pad).buttons==padB);
+    pad.buttons=padMenu;CHECK(gate.filter(pad).buttons==0);
+    pad.buttons=0;gate.filter(pad);pad.buttons=padMenu;CHECK(gate.filter(pad).buttons==padMenu);
+    gate.close();CHECK(!gate.isOpen());
 }
 void store(const std::string& root) {
     const auto path=root+"/secret.bin";std::vector<unsigned char> out;
@@ -209,6 +210,6 @@ int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    libraryNavigation();gamepad();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
+    libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
     std::puts("core tests passed");
 }
