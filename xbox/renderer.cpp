@@ -387,7 +387,7 @@ void Renderer::drawTopHud(const opennow::Snapshot& v,const UiState& ui) {
     text("ON",90,y+17,36,micro_.get(),.80f,.93f,1.f,1,DWRITE_TEXT_ALIGNMENT_CENTER,24);
     brush_->SetColor(D2D1_COLOR_F{.431f,.906f,.718f,1});
     d2d_->FillEllipse(D2D1_ELLIPSE{{142,y+h/2},5,5},brush_.get());
-    std::string accountLabel=v.limits.plan.loaded&&!v.limits.plan.tier.empty()?v.limits.plan.tier:"Connected";
+    std::string accountLabel=v.limits.plan.loaded&&v.limits.plan.tier[0]?v.limits.plan.tier:"Connected";
     text(accountLabel,156,y+14,155,pill_.get(),1,1,1,.95f,DWRITE_TEXT_ALIGNMENT_LEADING,28);
     text("View  Account",322,y+17,132,micro_.get(),1,1,1,.55f,DWRITE_TEXT_ALIGNMENT_TRAILING,24);
 
