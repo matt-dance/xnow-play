@@ -72,7 +72,7 @@ struct Canvas {
     }
 };
 Snapshot library() {
-    Snapshot v;v.screen=Screen::library;v.signedIn=v.canSignOut=true;v.hasNext=true;
+    Snapshot v;v.screen=Screen::library;v.signedIn=v.hasNext=true;
     v.preferences.height=1440;v.preferences.fps=120;v.preferences.mbps=75;v.preferences.sync=SyncMode::vsync120;
     v.limits.device.console=Console::seriesS;v.limits.plan.loaded=true;std::snprintf(v.limits.plan.tier,sizeof(v.limits.plan.tier),"ULTIMATE");v.limits.plan.remainingMinutes=4321;
     v.regions={{"US Central",23},{"US East",41}};

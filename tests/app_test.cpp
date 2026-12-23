@@ -94,6 +94,9 @@ void quickMenu(App& app) {
     pad.hold(game,padView|padMenu);pad.hold(game,padView|padMenu,700000);CHECK(ui.exitHold>.4f&&ui.exitHold<.5f);
     CHECK(!pad.hold(game,padView|padMenu,900000)&&!ui.quickMenu);
     CHECK(!pad.hold(game,padView|padMenu,900000)); // ends it once
+    // Pressing B while a game ends never signs out, even if the login needs attention just then.
+    game.screen=Screen::ending;game.signedIn=false;game.canSignOut=true;pad.hold(game,0);pad.press(game,padB);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));CHECK(app.snapshot().signedIn);
 }
 Snapshot screen(App& app,Screen target){return waitFor(app,[=](const Snapshot& v){return v.screen==target;});}
 }

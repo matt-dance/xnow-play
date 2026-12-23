@@ -473,7 +473,7 @@ void Interface::message(const Snapshot& v) {
     case Screen::loading:heading="Getting your games";break;
     default:heading="GeForce NOW";break;
     }
-    if(v.screen!=Screen::error&&v.screen!=Screen::launching&&v.canSignOut)actions={{{Glyph::b},"Sign out"}};
+    if(v.screen!=Screen::error&&v.screen!=Screen::launching&&v.screen!=Screen::ending&&v.canSignOut)actions={{{Glyph::b},"Sign out"}};
     text(heading,{messageX,360,w,150},large_,ink);float y=360+(measure(heading,large_)>w?150.f:84.f);
     if(v.screen==Screen::launching&&v.queuePosition>0) {
         text("Number "+number(v.queuePosition)+" in the queue",{messageX,y,w,50},title_,warn);y+=54;

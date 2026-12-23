@@ -93,7 +93,7 @@ void Navigation::menus(const Snapshot& view,const Input& in,App& app) {
         ui_.dialog=Dialog::none;
         const bool a=in.pressed&padA,b=in.pressed&padB;
         if(view.screen==Screen::error?(a||b):(b&&view.screen==Screen::launching))app.back();
-        else if(b&&view.canSignOut)app.signOut();
+        else if(b&&view.canSignOut&&view.screen!=Screen::ending)app.signOut();
         else if(a&&view.screen==Screen::signIn&&view.code.empty())app.signIn();
         return;
     }
