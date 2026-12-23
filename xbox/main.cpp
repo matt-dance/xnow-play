@@ -28,6 +28,9 @@ using namespace Windows::ApplicationModel::Core;
 using namespace Windows::Gaming::Input;
 using namespace Windows::UI::Core;
 namespace {
+opennow::GamepadState neutralConnected() noexcept {
+    opennow::GamepadState s;s.connected=true;return s;
+}
 opennow::GamepadState convert(const GamepadReading& r,int deadzone) {
     using B=GamepadButtons;opennow::GamepadState s;s.connected=true;
     constexpr std::pair<B,std::uint16_t> map[]={{B::DPadUp,opennow::padUp},{B::DPadDown,opennow::padDown},{B::DPadLeft,opennow::padLeft},
@@ -77,13 +80,24 @@ struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
             opennow::Snapshot view;view.message="Paused";
             if(app_) {view=app_->snapshot();control(view,now);}
             streamingMode_=view.screen==opennow::Screen::streaming;
-            const auto drawn=renderer_->draw(view,ui_,*decoder_);
-            if(drawn.freshFrame&&app_) {
-                ++app_->media().presented;
-                if(drawn.decodedAtUs) {
-                    const auto presentedAt=opennow_clock_us();
-                    if(presentedAt>=drawn.decodedAtUs)
-                        app_->media().renderUs.store(static_cast<unsigned>(presentedAt-drawn.decodedAtUs),std::memory_order_relaxed);
+            const bool useTearing=streamingMode_&&renderer_->tearingSupported()&&view.preferences.sync==opennow::SyncMode::vrr;
+            const bool overlayChanged=ui_.quickOverlayOpen!=lastOverlayOpen_||ui_.quickRow!=lastQuickRow_||
+                view.preferences.stats!=lastStatsOn_||view.inputReady!=lastInputReady_||
+                view.preferences.sync!=lastSync_||(view.preferences.stats&&view.stats!=lastStatsText_);
+            if(!useTearing||!vrrPresentedOnce_||decoder_->hasFrame()||overlayChanged) {
+                const auto drawn=renderer_->draw(view,ui_,*decoder_);
+                vrrPresentedOnce_=streamingMode_;
+                lastOverlayOpen_=ui_.quickOverlayOpen;lastQuickRow_=ui_.quickRow;
+                lastStatsOn_=view.preferences.stats;lastInputReady_=view.inputReady;
+                lastSync_=view.preferences.sync;
+                if(view.preferences.stats)lastStatsText_=view.stats;else lastStatsText_.clear();
+                if(drawn.freshFrame&&app_) {
+                    ++app_->media().presented;
+                    if(drawn.decodedAtUs) {
+                        const auto presentedAt=opennow_clock_us();
+                        if(presentedAt>=drawn.decodedAtUs)
+                            app_->media().renderUs.store(static_cast<unsigned>(presentedAt-drawn.decodedAtUs),std::memory_order_relaxed);
+                    }
                 }
             }
         }
@@ -130,6 +144,14 @@ private:
             opennow::GamepadState pad;Gamepad device{nullptr};
             const auto pads=Gamepad::Gamepads();
             if(pads.Size()){device=pads.GetAt(0);pad=convert(device.GetCurrentReading(),inputDeadzone_.load(std::memory_order_relaxed));}
+            constexpr std::uint16_t chord=opennow::padView|opennow::padMenu;
+            const bool chordDown=(pad.buttons&chord)==chord;
+            if(waitButtonsClear_.load(std::memory_order_acquire)) {
+                if(pad.buttons==0)waitButtonsClear_.store(false,std::memory_order_release);
+                else if(pad.connected)pad=neutralConnected();
+            } else if(chordDown&&pad.connected) {
+                pad=neutralConnected();
+            }
             app_->input(pad);
             if(device) {
                 if(const auto r=app_->takeRumble();r&&inputVibration_.load(std::memory_order_relaxed)) {
@@ -180,8 +202,10 @@ private:
         prevLT_=ltDown;prevRT_=rtDown;
 
         const bool streaming=view.screen==Screen::streaming;
-        // 120 Hz only while a stream that fast is on screen; launching already knows what was accepted.
-        matchDisplay(streaming?view.streamFps:0,view.streamHeight);
+        // Switch HDMI to 120 Hz for 120 FPS streams or when 120 Hz tear-free VSync is selected on a 120 Hz display.
+        const int targetFps=streaming?((view.preferences.sync==opennow::SyncMode::vsync120&&view.limits.device.display120)
+            ?(view.streamFps>120?view.streamFps:120):view.streamFps):0;
+        matchDisplay(targetFps,view.streamHeight);
         inputDeadzone_.store(view.preferences.deadzone,std::memory_order_relaxed);
         inputVibration_.store(view.preferences.vibration,std::memory_order_relaxed);
 
@@ -206,7 +230,13 @@ private:
             } else {
                 if(holdSince_&&holdSince_!=UINT64_MAX&&now-holdSince_<1500000) {
                     ui_.quickOverlayOpen=!ui_.quickOverlayOpen;ui_.quickRow=0;
-                    if(ui_.quickOverlayOpen)app_->input({});
+                    if(ui_.quickOverlayOpen) {
+                        inputStreaming_.store(false,std::memory_order_release);
+                        // Keep the virtual controller connected (0x0101) with neutral sticks/buttons so games don't lose input state.
+                        app_->input(pad.connected?neutralConnected():opennow::GamepadState{});
+                    } else {
+                        waitButtonsClear_.store(true,std::memory_order_release);
+                    }
                 }
                 holdSince_=0;
             }
@@ -216,20 +246,33 @@ private:
             if(!ui_.quickOverlayOpen)return;
             // Navigate the In-Game Quick Latency Overlay
             ui_.quickRow=static_cast<unsigned>((static_cast<int>(ui_.quickRow)+(dy>0)-(dy<0)+4)%4);
-            if(pressed&opennow::padB){ui_.quickOverlayOpen=false;return;}
+            if(pressed&opennow::padB) {
+                ui_.quickOverlayOpen=false;waitButtonsClear_.store(true,std::memory_order_release);
+                inputStreaming_.store(true,std::memory_order_release);
+                if(inputWake_)SetEvent(inputWake_);
+                return;
+            }
             if(pressed&opennow::padA) {
-                if(ui_.quickRow==0)ui_.quickOverlayOpen=false;
-                else if(ui_.quickRow==1) {
+                if(ui_.quickRow==0) {
+                    ui_.quickOverlayOpen=false;waitButtonsClear_.store(true,std::memory_order_release);
+                    inputStreaming_.store(true,std::memory_order_release);
+                    if(inputWake_)SetEvent(inputWake_);
+                } else if(ui_.quickRow==1) {
                     auto p=view.preferences;p.stats=!p.stats;app_->setPreferences(p);
                 } else if(ui_.quickRow==2) {
-                    auto p=view.preferences;p.allowTearing=!p.allowTearing;app_->setPreferences(p);
+                    auto p=view.preferences;
+                    opennow::change(p,opennow::Setting::lowLatencySync,1,view.limits,view.regions);
+                    if(!(p==view.preferences))app_->setPreferences(p);
                 } else if(ui_.quickRow==3) {
-                    ui_.quickOverlayOpen=false;app_->input({});app_->back();
+                    ui_.quickOverlayOpen=false;
+                    inputStreaming_.store(false,std::memory_order_release);
+                    app_->input({});app_->back();
                 }
             }
             return;
         }
         // Not streaming: keep background 250 Hz thread asleep and zero out game input.
+        waitButtonsClear_.store(false,std::memory_order_release);
         if(inputStreaming_.exchange(false,std::memory_order_acq_rel))app_->input({});
         ui_.quickOverlayOpen=false;holdSince_=0;
 
@@ -328,10 +371,12 @@ private:
     std::unique_ptr<Renderer> renderer_;std::unique_ptr<VideoDecoder> decoder_;AudioOutput audio_;
     std::unique_ptr<opennow::App> app_;std::thread ending_;
     std::thread inputThread_;HANDLE inputWake_=nullptr;
-    std::atomic_bool stopInput_{false},inputStreaming_{false},inputVibration_{true};
+    std::atomic_bool stopInput_{false},inputStreaming_{false},inputVibration_{true},waitButtonsClear_{false};
     std::atomic_int inputDeadzone_{10};
     opennow::Device device_;UiState ui_;
-    std::atomic_bool resumed_{false};bool closed_=false,streamingMode_=false;
+    std::atomic_bool resumed_{false};bool closed_=false,streamingMode_=false,vrrPresentedOnce_=false;
+    bool lastOverlayOpen_=false,lastStatsOn_=true,lastInputReady_=false;
+    unsigned lastQuickRow_=0;opennow::SyncMode lastSync_=opennow::SyncMode::vsync;std::string lastStatsText_;
     std::uint16_t previous_=0;bool prevLT_=false,prevRT_=false;
     std::uint64_t holdSince_=0,stickNext_=0;
 };

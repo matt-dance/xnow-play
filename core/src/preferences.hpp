@@ -12,12 +12,15 @@ enum class Console { seriesS, seriesX, other };
 struct Device { Console console=Console::other; bool display120=true; };
 // automatic: H.264 up to 1080p60, HEVC above it.
 enum class CodecChoice { automatic, h264, hevc };
+// Display presentation sync mode while streaming.
+enum class SyncMode { vsync, vsync120, vrr };
 struct Preferences {
     int height=1080,fps=60,mbps=30;
     CodecChoice codec=CodecChoice::automatic;
     std::string region;                       // empty: NVIDIA chooses
     int deadzone=8;                           // percent
-    bool vibration=true,stats=true,allowTearing=false;
+    bool vibration=true,stats=true;
+    SyncMode sync=SyncMode::vsync;
     bool operator==(const Preferences&) const=default;
 };
 struct Region { std::string name; unsigned latencyMs=0; bool operator==(const Region&) const=default; };
@@ -43,6 +46,7 @@ std::vector<SettingRow> settingRows(const Preferences&,const Limits&,const std::
 // One line on what the selected setting does or why it is limited.
 std::string settingHelp(Setting,const Preferences&,const Limits&);
 const char* consoleName(Console) noexcept;
+const char* syncModeName(SyncMode) noexcept;
 Preferences loadPreferences(const char* path,const Limits&);
 bool savePreferences(const char* path,const Preferences&) noexcept;
 }

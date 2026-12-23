@@ -189,7 +189,7 @@ Renderer::DrawResult Renderer::draw(const opennow::Snapshot& view,const UiState&
         const HRESULT drawn=d2d_->EndDraw();d2d_->SetTarget(nullptr);
         check_hresult(drawn);
     }
-    const bool useTearing=streaming&&tearingSupported_&&view.preferences.allowTearing;
+    const bool useTearing=streaming&&tearingSupported_&&view.preferences.sync==opennow::SyncMode::vrr;
     HRESULT presented=useTearing?swapChain_->Present(0,DXGI_PRESENT_ALLOW_TEARING):swapChain_->Present(1,0);
     if(FAILED(presented)&&useTearing)presented=swapChain_->Present(1,0);
     check_hresult(presented);
@@ -400,7 +400,8 @@ void Renderer::drawTopHud(const opennow::Snapshot& v,const UiState& ui) {
     auto profile=v.preferences;opennow::constrain(profile,v.limits);
     std::string streamSpec=std::to_string(profile.height)+"p "+std::to_string(profile.fps)+
         (opennow::usesHevc(profile)?" · HEVC":" · H.264");
-    if(profile.allowTearing&&tearingSupported_)streamSpec+=" · VRR";
+    if(profile.sync==opennow::SyncMode::vsync120)streamSpec+=" · 120Hz";
+    else if(profile.sync==opennow::SyncMode::vrr&&tearingSupported_)streamSpec+=" · VRR";
     const std::string rightInfo=activeRegionLabel(v)+"   ·   "+streamSpec+"   ·   "+localClock();
     roundedRect(1260,y,584,h,r,.07f,.10f,.17f,.78f);
     roundedStroke(1260,y,584,h,r,1,1,1,1,.12f);
@@ -672,7 +673,8 @@ void Renderer::drawDetailsModal(const opennow::Snapshot& v,unsigned selected) {
     auto profile=v.preferences;opennow::constrain(profile,v.limits);
     std::string spec="Stream Profile:  "+std::to_string(profile.height)+"p  ·  "+std::to_string(profile.fps)+" FPS  ·  "+
         (opennow::usesHevc(profile)?"HEVC":"H.264")+"  ·  "+std::to_string(profile.mbps)+" Mb/s  ·  "+activeRegionLabel(v);
-    if(profile.allowTearing&&tearingSupported_)spec+="  ·  Low-Latency VRR";
+    if(profile.sync==opennow::SyncMode::vsync120)spec+="  ·  120 Hz VSync";
+    else if(profile.sync==opennow::SyncMode::vrr&&tearingSupported_)spec+="  ·  VRR / Uncapped";
     text(spec,mx+44,my+478,mw-88,normal_.get(),.80f,.86f,.94f,.92f,DWRITE_TEXT_ALIGNMENT_LEADING,44);
     text("Press View + Menu together anytime while playing to open the Quick Latency Overlay.",
          mx+44,my+534,mw-88,small_.get(),.62f,.70f,.82f,.85f,DWRITE_TEXT_ALIGNMENT_LEADING,36);
@@ -737,10 +739,12 @@ void Renderer::drawQuickOverlay(const opennow::Snapshot& v,unsigned quickRow) {
         text(v.stats,px+32,py+382,pw-64,small_.get(),.72f,.78f,.88f,.85f,DWRITE_TEXT_ALIGNMENT_LEADING,80);
 
     // Quick Action List
+    const char* syncShort=v.preferences.sync==opennow::SyncMode::vsync120?"120 Hz VSync"
+        :v.preferences.sync==opennow::SyncMode::vrr?"VRR / Uncapped":"VSync (Tear-Free)";
     const std::string actions[]={
         "Resume Game",
         std::string("Performance HUD:  ")+(v.preferences.stats?"On":"Off"),
-        std::string("Low-Latency VRR:  ")+(v.preferences.allowTearing?"On":"Off"),
+        std::string("Sync:  ")+syncShort,
         "End Game & Return to Library"
     };
     for(unsigned i=0;i<4;++i) {

@@ -45,6 +45,7 @@ void constrain(Preferences& p,const Limits& limits) {
     if(!validRegionName(p.region.c_str()))p.region.clear();
     fit(p,limits);
     if(p.codec==CodecChoice::h264&&(p.height>1080||p.fps>60))p.codec=CodecChoice::automatic;
+    if(p.sync==SyncMode::vsync120&&!limits.device.display120)p.sync=SyncMode::vsync;
 }
 Preferences presetFor(Preset preset,const Limits& limits,const Preferences& keep) {
     Preferences p=keep;p.codec=CodecChoice::automatic;
@@ -106,7 +107,15 @@ void change(Preferences& p,Setting setting,int direction,const Limits& limits,co
     case Setting::deadzone:p.deadzone=std::clamp(p.deadzone+step*2,0,30);break;
     case Setting::vibration:p.vibration=!p.vibration;break;
     case Setting::stats:p.stats=!p.stats;break;
-    case Setting::lowLatencySync:p.allowTearing=!p.allowTearing;break;
+    case Setting::lowLatencySync: {
+        const SyncMode modes120[]={SyncMode::vsync,SyncMode::vsync120,SyncMode::vrr};
+        const SyncMode modes60[]={SyncMode::vsync,SyncMode::vrr};
+        const SyncMode* list=limits.device.display120?modes120:modes60;
+        const int n=limits.device.display120?3:2;
+        int at=0;for(int i=0;i<n;++i)if(list[i]==p.sync){at=i;break;}
+        p.sync=list[(at+step+n)%n];
+        break;
+    }
     case Setting::count:break;
     }
 }
@@ -116,6 +125,14 @@ StreamSettings streamSettings(const Preferences& p) noexcept {
     s.quality=QualityMode::original;s.network=NetworkPolicy::fixed;return s;
 }
 const char* consoleName(Console c) noexcept {return c==Console::seriesS?"Xbox Series S":c==Console::seriesX?"Xbox Series X":"This device";}
+const char* syncModeName(SyncMode m) noexcept {
+    switch(m) {
+    case SyncMode::vsync:return "VSync (Tear-Free)";
+    case SyncMode::vsync120:return "120 Hz VSync (Tear-Free)";
+    case SyncMode::vrr:return "VRR / Uncapped (Fastest)";
+    }
+    return "VSync (Tear-Free)";
+}
 std::vector<SettingRow> settingRows(const Preferences& p,const Limits& limits,const std::vector<Region>& regions) {
     const char* presets[]={"Most compatible","Balanced","Best","Custom"};
     std::string region="Automatic";
@@ -127,7 +144,7 @@ std::vector<SettingRow> settingRows(const Preferences& p,const Limits& limits,co
     return {{"Preset",presets[static_cast<int>(currentPreset(p,limits))]},{"Resolution",std::to_string(widthFor(p.height))+" x "+std::to_string(p.height)},
         {"Frame rate",std::to_string(p.fps)+" FPS"},{"Maximum bitrate",std::to_string(p.mbps)+" Mb/s"},{"Video codec",codec},{"Data center",region},
         {"Stick dead zone",std::to_string(p.deadzone)+"%"},{"Vibration",p.vibration?"On":"Off"},{"Stream statistics",p.stats?"Shown":"Hidden"},
-        {"Low-latency VRR / tearing",p.allowTearing?"On (min latency)":"Off (VSync)"}};
+        {"Display sync",syncModeName(p.sync)}};
 }
 std::string settingHelp(Setting setting,const Preferences& p,const Limits& limits) {
     switch(setting) {
@@ -146,7 +163,11 @@ std::string settingHelp(Setting setting,const Preferences& p,const Limits& limit
     case Setting::deadzone:return "Raise it if the camera drifts. Lower it for finer aim.";
     case Setting::vibration:return "Pass cloud controller rumble motors through to your Xbox controller.";
     case Setting::stats:return "Show the live FPS, bitrate, network RTT, and decode latency overlay while playing.";
-    case Setting::lowLatencySync:return "Skips VSync wait for the lowest display latency. Best on VRR/FreeSync displays; may tear on fixed-refresh TVs.";
+    case Setting::lowLatencySync:
+        if(p.sync==SyncMode::vsync120)return "Keeps a 120 Hz TV at 120 Hz even on 60 FPS streams to halve VSync wait with zero tearing.";
+        if(p.sync==SyncMode::vrr)return "Presents immediately as each decoded frame arrives. Tear-free on VRR/FreeSync TVs; may tear on fixed-refresh TVs.";
+        if(!limits.device.display120)return "Standard tear-free VSync with 1-frame low-latency queue. 120 Hz VSync is unavailable because this display does not report 120 Hz.";
+        return "Standard tear-free VSync with 1-frame low-latency queue. Switch to 120 Hz VSync to halve VSync wait without tearing.";
     default:return "";
     }
 }
@@ -161,7 +182,8 @@ Preferences loadPreferences(const char* path,const Limits& limits) {
         else if(key=="height")p.height=n;else if(key=="fps")p.fps=n;else if(key=="mbps")p.mbps=n;
         else if(key=="codec"&&n>=0&&n<=2)p.codec=static_cast<CodecChoice>(n);
         else if(key=="deadzone")p.deadzone=n;else if(key=="vibration")p.vibration=n!=0;else if(key=="stats")p.stats=n!=0;
-        else if(key=="tearing")p.allowTearing=n!=0;
+        else if(key=="sync"&&n>=0&&n<=2)p.sync=static_cast<SyncMode>(n);
+        else if(key=="tearing"&&n!=0)p.sync=SyncMode::vrr;
     }
     constrain(p,limits);return p;
 }
@@ -170,7 +192,7 @@ bool savePreferences(const char* path,const Preferences& p) noexcept try {
     {
         std::ofstream file(temporary,std::ios::trunc);
         file<<"height="<<p.height<<"\nfps="<<p.fps<<"\nmbps="<<p.mbps<<"\ncodec="<<static_cast<int>(p.codec)<<"\nregion="<<p.region
-            <<"\ndeadzone="<<p.deadzone<<"\nvibration="<<p.vibration<<"\nstats="<<p.stats<<"\ntearing="<<p.allowTearing<<"\n";
+            <<"\ndeadzone="<<p.deadzone<<"\nvibration="<<p.vibration<<"\nstats="<<p.stats<<"\nsync="<<static_cast<int>(p.sync)<<"\n";
         file.close();if(!file)return false;
     }
     std::error_code error;std::filesystem::rename(temporary,path,error);return !error;

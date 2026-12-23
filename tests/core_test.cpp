@@ -180,11 +180,23 @@ void preferences(const std::string& root) {
     change(p,Setting::region,-1,s,regions);CHECK(p.region=="US West");
     CHECK(settingRows(p,s,regions).size()==static_cast<std::size_t>(Setting::count));
     CHECK(settingHelp(Setting::bitrate,first,s).find("13.5 GB")!=std::string::npos);
-    const auto path=root+"/settings.txt";p.height=1440;p.fps=120;p.mbps=75;p.deadzone=4;p.vibration=false;p.allowTearing=true;
-    CHECK(!first.allowTearing);
-    { Preferences t=first;change(t,Setting::lowLatencySync,1,x,{});CHECK(t.allowTearing); }
+    const auto path=root+"/settings.txt";p.height=1440;p.fps=120;p.mbps=75;p.deadzone=4;p.vibration=false;p.sync=SyncMode::vrr;
+    CHECK(first.sync==SyncMode::vsync);
+    {
+        Preferences t=first;
+        change(t,Setting::lowLatencySync,1,x,{});CHECK(t.sync==SyncMode::vsync120);
+        change(t,Setting::lowLatencySync,1,x,{});CHECK(t.sync==SyncMode::vrr);
+        change(t,Setting::lowLatencySync,1,x,{});CHECK(t.sync==SyncMode::vsync);
+        // On a 60 Hz display, 120 Hz VSync is skipped and constrained back to VSync.
+        change(t,Setting::lowLatencySync,1,sixty,{});CHECK(t.sync==SyncMode::vrr);
+        change(t,Setting::lowLatencySync,1,sixty,{});CHECK(t.sync==SyncMode::vsync);
+        t.sync=SyncMode::vsync120;constrain(t,sixty);CHECK(t.sync==SyncMode::vsync);
+    }
     CHECK(savePreferences(path.c_str(),p)&&savePreferences(path.c_str(),p)&&loadPreferences(path.c_str(),x)==p);
     CHECK(loadPreferences(path.c_str(),basic).height==1080);
+    // Legacy tearing=1 preference migrates cleanly to SyncMode::vrr.
+    { std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("tearing=1\n",f);std::fclose(f); }
+    CHECK(loadPreferences(path.c_str(),x).sync==SyncMode::vrr);
     std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("height=99999\nfps=-3\nmbps=junk\ncodec=9\nregion=../../x\nnonsense\n",f);std::fclose(f);
     CHECK(loadPreferences(path.c_str(),x)==first);
     std::remove(path.c_str());CHECK(loadPreferences(path.c_str(),x)==first);

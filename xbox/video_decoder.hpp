@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "stream/media.hpp"
+#include <atomic>
 #include <cstdint>
 #include <d3d11_4.h>
 #include <mutex>
@@ -18,6 +19,8 @@ public:
     void close() override;
     // Render thread. The newest picture not yet taken (and when decoding finished), or null. Free frame with av_frame_free.
     ReadyFrame take() noexcept;
+    // Render thread. Lock-free check whether a fresh decoded picture is ready for take().
+    bool hasFrame() const noexcept {return hasFrame_.load(std::memory_order_acquire);}
     // Render thread. Blocks up to timeoutMs until publish() delivers a fresh picture.
     bool waitForFrame(unsigned timeoutMs) const noexcept;
 private:
@@ -26,4 +29,5 @@ private:
     AVCodecContext* codec_=nullptr;AVPacket* packet_=nullptr;
     HANDLE readyEvent_=nullptr;
     std::mutex lock_;AVFrame* latest_=nullptr;std::uint64_t latestAtUs_=0;
+    std::atomic_bool hasFrame_{false};
 };

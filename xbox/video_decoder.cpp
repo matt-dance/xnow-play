@@ -81,12 +81,13 @@ void VideoDecoder::flush() {if(codec_)avcodec_flush_buffers(codec_);}
 void VideoDecoder::publish(AVFrame* frame) noexcept {
     const bool hasFrame=frame!=nullptr;
     const auto now=hasFrame?opennow_clock_us():0;
-    {std::lock_guard g(lock_);std::swap(latest_,frame);latestAtUs_=now;}
+    {std::lock_guard g(lock_);std::swap(latest_,frame);latestAtUs_=now;hasFrame_.store(hasFrame,std::memory_order_release);}
     if(hasFrame&&readyEvent_)SetEvent(readyEvent_);
     av_frame_free(&frame); // a picture the display never got to
 }
 VideoDecoder::ReadyFrame VideoDecoder::take() noexcept {
     std::lock_guard g(lock_);
+    hasFrame_.store(false,std::memory_order_release);
     return {std::exchange(latest_,nullptr),std::exchange(latestAtUs_,0)};
 }
 bool VideoDecoder::waitForFrame(unsigned timeoutMs) const noexcept {
