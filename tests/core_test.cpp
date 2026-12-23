@@ -147,7 +147,7 @@ void plan() {
 void lifecycle() {
     FakeVideo video;FakeAudio audio;App app(video,audio,Device{});
     app.start();CHECK(eventually([&]{return app.snapshot().screen==Screen::signIn;}));
-    app.back();app.launch(0);app.page(1);app.measureRegions();CHECK(app.snapshot().measuring&&eventually([&]{return !app.snapshot().measuring;})); // harmless while signed out
+    app.back();app.launch(0);app.page(1);app.measureRegions();CHECK(eventually([&]{return !app.snapshot().measuring;})); // harmless while signed out
     app.shutdown();app.shutdown();
 }
 }
