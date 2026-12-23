@@ -50,12 +50,12 @@ std::string localClock() {
 }
 std::string activeRegionLabel(const opennow::Snapshot& v) {
     if(v.preferences.region.empty()) {
-        int best=-1;std::string name="Auto";
-        for(const auto& r:v.regions)if(r.ms>=0&&(best<0||r.ms<best)){best=r.ms;name=r.name;}
-        return best>=0?name+" ("+std::to_string(best)+" ms)":"Auto";
+        unsigned best=0;std::string name="Auto";
+        for(const auto& r:v.regions)if(r.latencyMs>0&&(best==0||r.latencyMs<best)){best=r.latencyMs;name=r.name;}
+        return best>0?name+" ("+std::to_string(best)+" ms)":"Auto";
     }
-    for(const auto& r:v.regions)if(r.id==v.preferences.region)
-        return r.ms>=0?r.name+" ("+std::to_string(r.ms)+" ms)":r.name;
+    for(const auto& r:v.regions)if(r.name==v.preferences.region)
+        return r.latencyMs>0?r.name+" ("+std::to_string(r.latencyMs)+" ms)":r.name;
     return v.preferences.region;
 }
 const char* tabTitle(ConsoleTab tab) {
