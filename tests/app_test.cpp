@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Exercise the real app worker, login refresh, cloud parser and store without an NVIDIA account.
+#include "app.hpp"
+#include "platform.h"
+#include "secure_store.hpp"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string_view>
+#define CHECK(x) do{if(!(x)){std::fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);std::exit(1);}}while(0)
+using namespace opennow;
+namespace {
+struct Sinks:VideoSink,AudioSink {
+    bool open(const StreamSettings&) override {return false;}
+    DecodeResult decode(const std::uint8_t*,std::size_t) override {return {};}
+    void flush() override {}
+    void close() override {}
+    bool start(audio::Receiver&) override {return false;}
+    void stop() override {}
+};
+struct Server {
+    std::atomic_uint64_t seconds{100};
+    std::atomic_uint deletes{0};
+    unsigned launches=0;
+    std::atomic_bool secondUser{false};
+    static std::uint64_t clock(void* ctx){return static_cast<Server*>(ctx)->seconds.load()*1000000ull;}
+    static Response request(void* ctx,const char* method,const char* address,const char* body,const char*,const char*) {
+        auto& self=*static_cast<Server*>(ctx);
+        const std::string_view url(address);
+        // Synchronous requests and background refresh own separate buffers.
+        thread_local std::string buffer;
+        auto json=[](std::string text,long status=200){
+            buffer=std::move(text);return Response{status,buffer.data(),buffer.size()};
+        };
+        if(url.ends_with("/authorize"))return json(R"({"interval":1,"device_code":"fake","user_code":"test","verification_uri":"https://login.nvidia.com/"})");
+        if(url.ends_with("/token")) {
+            if(std::string_view(body).starts_with("grant_type=refresh_token"))return json(R"({"error":"invalid_grant"})",400);
+            return json(R"({"access_token":"fake","refresh_token":"fake","expires_in":120})");
+        }
+        if(url.ends_with("/userinfo"))return json(self.secondUser?R"({"sub":"B"})":R"({"sub":"A"})");
+        if(url.ends_with("/client_token")||url.ends_with("/serverInfo")||url.ends_with("/nettestsession"))return json("{}");
+        if(url.ends_with("/serviceUrls"))return json(R"({"gfnServiceInfo":{"gfnServiceEndpoints":[{"idpId":"PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg","streamingServiceUrl":"https://test.geforcenow.com/"}]}})");
+        if(url.ends_with("/graphql"))return json(std::string(R"({"data":{"apps":{"items":[{"title":")")+(self.secondUser?"Beta":"Alpha")+
+            R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg"},"variants":[{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
+        if(url.find("/subscriptions?")!=url.npos)return json(self.secondUser?R"({"membershipTier":"FREE"})":R"({"membershipTier":"ULTIMATE"})");
+        if(std::string_view(method)=="DELETE") {
+            CHECK(url.ends_with("/leftover")); // never delete an expired queue or another user's session
+            return {++self.deletes==1?503L:204L};
+        }
+        if(url.find("/v2/session?")!=url.npos) {
+            ++self.launches;
+            if(self.launches==3)return {0,nullptr,0,"Could not connect to 192.0.2.1"};
+            return json(std::string(R"({"requestStatus":{"statusCode":1},"session":{"status":"queued","queuePosition":4,"sessionId":"seat)")+
+                        std::to_string(self.launches)+R"("}})");
+        }
+        if(url.ends_with("/seat1"))return {404};
+        if(url.ends_with("/seat2"))return json(R"({"requestStatus":{"statusCode":1},"session":{"status":"finished","sessionId":"seat2"}})");
+        if(url.ends_with("/seat4"))return {503};
+        std::fprintf(stderr,"Unexpected test URL %s\n",address);std::abort();
+    }
+};
+template<class F> Snapshot waitFor(App& app,F ready) {
+    for(int i=0;i<600;++i) {
+        auto v=app.snapshot();
+        if(ready(v))return v;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::fprintf(stderr,"Timed out: %s\n",app.snapshot().message.c_str());std::exit(1);
+}
+Snapshot screen(App& app,Screen target){return waitFor(app,[=](const Snapshot& v){return v.screen==target;});}
+}
+int main() {
+    const auto root=std::filesystem::temp_directory_path()/("opennow-app-"+std::to_string(opennow_clock_us()));
+    CHECK(std::filesystem::create_directory(root));
+    opennow_set_paths(root.string().c_str(),"core/assets");opennow_open_log("app.log",1);
+    const char* path=opennow_storage_file("session.bin");
+    struct {char magic[8]="ONSESS1",id[128]="leftover",control[512]="https://test.geforcenow.com/";} old;
+    CHECK(secureStore::write(path,&old,sizeof(old)));
+    Server server;Sinks sinks;App app(sinks,sinks,Device{},{Server::request,&server,Server::clock});
+    app.start();
+    auto login=[&]{
+        screen(app,Screen::signIn);app.signIn();
+        waitFor(app,[](const Snapshot& v){return !v.code.empty();});++server.seconds;
+    };
+    login();
+    waitFor(app,[](const Snapshot& v){return v.message=="Ending the previous cloud session...";});
+    CHECK(server.deletes==1&&std::filesystem::exists(path));
+    server.seconds+=10;
+    auto first=screen(app,Screen::library);
+    CHECK(server.deletes==2&&!std::filesystem::exists(path));
+    CHECK(first.games.size()==1&&first.games[0].title=="Alpha"&&std::string_view(first.limits.plan.tier)=="ULTIMATE");
+    CHECK(first.games[0].art=="https://img.nvidiagrid.net/apps/test.jpg");
+    auto queue=[&](const char* id){
+        app.launch(0);
+        waitFor(app,[](const Snapshot& v){return v.queuePosition==4;});
+        std::vector<unsigned char> bytes;
+        CHECK(secureStore::read(path,bytes,4096)&&bytes.size()>sizeof(old));
+        CHECK(std::string_view(reinterpret_cast<const char*>(bytes.data()+8),128).starts_with(id));
+    };
+    for(auto id:{"seat1","seat2"}) {
+        queue(id);server.seconds+=3;screen(app,Screen::error);
+        CHECK(!std::filesystem::exists(path));
+        app.back();screen(app,Screen::library);
+    }
+    app.launch(0);screen(app,Screen::error);
+    app.back();screen(app,Screen::library);
+    queue("seat4");
+    server.seconds+=61; // refresh rejected while the first user has a queued session
+    auto signedOut=screen(app,Screen::signIn);
+    CHECK(signedOut.games.empty()&&signedOut.title.empty()&&!signedOut.limits.plan.loaded);
+    server.secondUser=true;login();
+    auto second=screen(app,Screen::library);
+    CHECK(second.games.size()==1&&second.games[0].title=="Beta"&&std::string_view(second.limits.plan.tier)=="FREE");
+    CHECK(server.deletes==2&&std::filesystem::exists(path));
+    app.shutdown();
+    opennow_close_log();
+    std::ifstream file(root/"app.log");
+    std::string log((std::istreambuf_iterator<char>(file)),{});
+    CHECK(log.find("LAUNCH failed")!=log.npos&&log.find("192.0.2.1")==log.npos&&log.find("seat4")==log.npos);
+    file.close();
+    std::filesystem::remove_all(root);
+}

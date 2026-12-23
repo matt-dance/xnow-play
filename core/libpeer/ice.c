@@ -113,7 +113,7 @@ int ice_candidate_from_description(IceCandidate* candidate, char* description, c
   } else if (strncmp(type, "relay", 5) == 0) {
     candidate->type = ICE_CANDIDATE_TYPE_RELAY;
   } else {
-    LOGE("Unknown candidate type: %s", type);
+    LOGE("Unknown candidate type");
     return -1;
   }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Checks for the code this port adds or changes. Upstream's own tests cover the rest.
 #include "app.hpp"
+#include "../xbox/library_grid.hpp"
 #include "platform.h"
 #include "secure_store.hpp"
 #include "stream/input_wire.hpp"
@@ -26,6 +27,24 @@ struct FakeVideo:VideoSink {
 };
 struct FakeAudio:AudioSink {bool start(audio::Receiver&) override {return true;}void stop() override {}};
 template<class F> bool eventually(F f){for(int i=0;i<200;++i){if(f())return true;std::this_thread::sleep_for(std::chrono::milliseconds(5));}return false;}
+void libraryNavigation() {
+    using namespace libraryGrid;
+    CHECK(move(0,0,1,0)==0&&move(0,24,-1,0)==0);
+    CHECK(move(5,24,1,0)==5&&move(6,24,-1,0)==6);
+    CHECK(move(5,8,0,1)==7&&move(7,8,0,-1)==1);
+    CHECK(first(11)==0&&first(12)==6&&first(23)==12);
+    for(unsigned count=1;count<=60;++count)for(unsigned i=0;i<count;++i) {
+        CHECK(first(i)<=i&&i-first(i)<capacity);
+        CHECK(move(i,count,1,0)<count&&move(i,count,0,1)<count);
+        unsigned cursor=0;
+        for(unsigned row=0;row<i/columns;++row)cursor=move(cursor,count,0,1);
+        for(unsigned col=0;col<i%columns;++col)cursor=move(cursor,count,1,0);
+        CHECK(cursor==i);
+    }
+    CHECK(artworkUrl("https://img.nvidiagrid.net/apps/example/cover.jpg"));
+    CHECK(!artworkUrl("https://example.com/apps/cover.jpg"));
+    CHECK(!artworkUrl("https://img.nvidiagrid.net/apps/../private"));
+}
 void gamepad() {
     CHECK(stick(0.04,0,5)==std::pair(std::int16_t(0),std::int16_t(0)));
     CHECK(stick(1,0,5).first==32767&&stick(0,-1,5).second==-32767&&stick(0,1,5).second==32767);
@@ -144,6 +163,6 @@ int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    gamepad();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
+    libraryNavigation();gamepad();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
     std::puts("core tests passed");
 }

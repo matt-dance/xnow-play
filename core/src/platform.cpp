@@ -46,6 +46,11 @@ int opennow_entropy(void* out, size_t size) {
 #endif
 }
 void opennow_set_paths(const char* storage, const char* assets) { storageRoot = storage; assetRoot = assets; }
+void opennow_close_log(void) {
+    std::lock_guard lock(logMutex);
+    if(logFile)std::fclose(logFile);
+    logFile=nullptr;logStderr=false;
+}
 void opennow_open_log(const char* name, int also_stderr) {
     const std::string path = storageRoot + "/" + name, previous = path + ".prev";
     std::lock_guard lock(logMutex);

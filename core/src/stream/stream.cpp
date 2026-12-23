@@ -14,16 +14,6 @@ extern "C" {
 static std::atomic_bool entropyFailed{false};
 namespace opennow {
 namespace {
-void mediaSdp(const char* stage,const std::string& s){
- opennow_media_note(stage);
- std::size_t start=0;
- while(start<s.size()){
-  auto end=s.find('\n',start);if(end==std::string::npos)end=s.size();
-  auto line=s.substr(start,end-start);if(!line.empty()&&line.back()=='\r')line.pop_back();
-  if(line.rfind("m=",0)==0||line.rfind("a=rtpmap:",0)==0||line=="a=recvonly"||line=="a=sendonly"||line=="a=inactive"||line=="a=sendrecv")opennow_media_note(line.c_str());
-  start=end+1;
- }
-}
 // "udp/host", "tcp/srflx"...: a candidate's transport and type for media.log. Only known values are
 // written, as fixed labels; anything else (a malformed line can put an address there) is "?".
 const char* candidateKind(const std::string& line){
@@ -154,13 +144,13 @@ void Stream::message(const std::string& message) {
    if(offer.size()<60000&&!offer.empty()){
     const auto audioFormat=audio::selectFormat(offer,std::min(session_.audioChannels,media_.audioCapacity()));
     if(!audio::validFormat(audioFormat)){fail("Server did not offer supported audio");}else{
-    mediaSdp("OFFER",offer);
+    opennow_media_note("OFFER");
     for(std::size_t pos=0;pos<offer.size();){auto end=offer.find('\n',pos);if(end==std::string::npos)end=offer.size();if(!offer.compare(pos,12,"a=candidate:"))noteRemoteCandidate("ICE remote offer ",offer.substr(pos,end-pos));pos=end+1;}
     peer_connection_set_remote_description(pc_,offer.c_str(),SDP_TYPE_OFFER);
     const bool audioReady=peer_connection_set_audio_payload_types(pc_,audioFormat.payload,audioFormat.redPayload)==0&&media_.configureAudio(audioFormat);
     const char* raw=audioReady?peer_connection_create_answer(pc_):nullptr;
     if(!audioReady){fail("Could not configure offered audio");}
-    else if(raw&&!entropyFailed){auto answer=sdp::AdaptAnswerSdpToOffer(raw,offer,settings_,&audioFormat);if(answer.empty()){fail("Server did not offer the selected video codec");}else{mediaSdp("ANSWER",answer);auto nvst=webrtc::BuildNvstSdp(answer,settings_,capabilities);
+    else if(raw&&!entropyFailed){auto answer=sdp::AdaptAnswerSdpToOffer(raw,offer,settings_,&audioFormat);if(answer.empty()){fail("Server did not offer the selected video codec");}else{opennow_media_note("ANSWER");auto nvst=webrtc::BuildNvstSdp(answer,settings_,capabilities);
      if(nvst.empty()){cJSON_Delete(data);cJSON_Delete(root);fail("Local answer lacks secure transport credentials");return;}
      auto* a=cJSON_CreateObject();cJSON_AddStringToObject(a,"type","answer");cJSON_AddStringToObject(a,"sdp",answer.c_str());cJSON_AddStringToObject(a,"nvstSdp",nvst.c_str());payload(a);cJSON_Delete(a);answerSent_=true;
      const auto bundle=sdp::ExtractSdpValue(answer,"a=group:BUNDLE ");

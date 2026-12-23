@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "renderer.hpp"
+#include "library_grid.hpp"
 #include "platform.h"
 #include "vendor/qrcodegen.h"
 #include "video_decoder.hpp"
@@ -53,6 +54,14 @@ Renderer::Renderer() {
     d2d_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     check_hresult(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(write_.put())));
     large_=format(52,true);normal_=format(30);small_=format(22);item_=format(30);
+    caption_=format(22,true);headline_=format(48,true);
+    for(auto* style:{caption_.get(),headline_.get()}) {
+        check_hresult(style->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
+        com_ptr<IDWriteInlineObject> ellipsis;
+        check_hresult(write_->CreateEllipsisTrimmingSign(style,ellipsis.put()));
+        const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+        check_hresult(style->SetTrimming(&trim,ellipsis.get()));
+    }
     check_hresult(item_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)); // long titles are clipped, never cut mid-character
 }
 Renderer::~Renderer() {av_frame_free(&current_);}
@@ -79,6 +88,7 @@ void Renderer::attach(IUnknown* window,unsigned width,unsigned height) {
     check_hresult(d2d_->CreateBitmapFromDxgiSurface(back.as<IDXGISurface>().get(),&properties,canvas_.put()));
 }
 bool Renderer::draw(const opennow::Snapshot& view,unsigned selected,const SettingsPage& settings,VideoDecoder& decoder) {
+    updateCovers(view,selected);
     const bool streaming=view.screen==opennow::Screen::streaming;
     const float background[4]={streaming?0.f:.055f,streaming?0.f:.06f,streaming?0.f:.075f,1};
     auto* target=target_.get();
@@ -142,6 +152,114 @@ void Renderer::qr(const std::string& value,float x,float y,float size) {
     rectangle(x,y,edge,edge,1,1,1);
     for(int j=0;j<n;++j)for(int i=0;i<n;++i)if(qrcodegen_getModule(code.data(),i,j))rectangle(x+(i+4)*cell,y+(j+4)*cell,cell,cell,0,0,0);
 }
+void Renderer::updateCovers(const opennow::Snapshot& v,unsigned selected) {
+    if(v.screen!=opennow::Screen::library) {
+        if(!visible_.empty()){covers_.request({});visible_.clear();bitmaps_.clear();}
+        return;
+    }
+    const unsigned begin=libraryGrid::first(selected);
+    const auto end=std::min(begin+libraryGrid::capacity,static_cast<unsigned>(v.games.size()));
+    // Moving within a viewport shouldn't interrupt a download or rebuild the textures.
+    if(begin>=end)return;
+    if(visible_.size()!=end-begin||!std::equal(visible_.begin(),visible_.end(),v.games.begin()+begin,
+        [](const auto& url,const auto& game){return url==game.art;})) {
+        visible_.clear();
+        for(unsigned i=begin;i<end;++i)visible_.push_back(v.games[i].art);
+        std::erase_if(bitmaps_,[this](const auto& entry){
+            return std::find(visible_.begin(),visible_.end(),entry.first)==visible_.end();
+        });
+        std::deque<std::string> missing;
+        const auto add=[&](const std::string& url){
+            if(!url.empty()&&!bitmaps_.contains(url)&&std::find(missing.begin(),missing.end(),url)==missing.end())
+                missing.push_back(url);
+        };
+        add(v.games[selected].art);
+        for(const auto& url:visible_)add(url);
+        covers_.request(std::move(missing));
+    }
+    // One upload per frame keeps scrolling responsive when a batch finishes at once.
+    Cover cover;
+    if(!covers_.take(cover))return;
+    D2D1_BITMAP_PROPERTIES1 properties{};
+    properties.pixelFormat={DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED};
+    properties.dpiX=properties.dpiY=96;
+    com_ptr<ID2D1Bitmap1> bitmap;
+    if(SUCCEEDED(d2d_->CreateBitmap({cover.width,cover.height},cover.pixels.data(),cover.width*4,&properties,bitmap.put())))
+        bitmaps_.emplace(std::move(cover.url),std::move(bitmap));
+    else opennow_media_note("ART texture upload failed");
+}
+
+void Renderer::drawLibrary(const opennow::Snapshot& v,unsigned selected) {
+    constexpr float margin=96,gap=24,width=268,artHeight=298,tileHeight=352;
+    static_assert(2*margin+libraryGrid::columns*width+(libraryGrid::columns-1)*gap==1920);
+    const auto count=static_cast<unsigned>(v.games.size());
+    const auto begin=libraryGrid::first(selected);
+    const auto end=std::min(count,begin+libraryGrid::capacity);
+    // Status strip, focused game and store. Use the same constraints as launch.
+    rectangle(margin,62,6,26,.52f,.95f,.32f);
+    text("OpenNOW   /   My library",118,58,620,caption_.get(),.81f,.85f,.88f);
+    auto profile=v.preferences;opennow::constrain(profile,v.limits);
+    std::string summary=opennow::consoleName(v.limits.device.console);
+    if(v.limits.plan.loaded)summary+="     /     "+std::string(v.limits.plan.tier);
+    summary+="     /     "+std::to_string(profile.height)+"p   "+std::to_string(profile.fps)+" FPS   "+
+        (opennow::usesHevc(profile)?"HEVC":"H.264")+"   "+std::to_string(profile.mbps)+" Mb/s";
+    text(summary,950,58,874,caption_.get(),.67f,.73f,.77f);
+    if(selected<count) {
+        const auto& game=v.games[selected];
+        text(game.title,margin,98,1190,headline_.get(),1,1,1);
+        text(game.store,1310,120,232,caption_.get(),.55f,.94f,.39f);
+    } else text(v.message,margin,260,1640,normal_.get(),.86f,.88f,.93f);
+    text("Page "+std::to_string(v.page+1)+"     "+std::to_string(count?selected+1:0)+" / "+std::to_string(count),
+         1584,120,240,caption_.get(),.78f,.82f,.88f);
+    for(unsigned i=begin;i<end;++i) {
+        const auto slot=i-begin;
+        const float x=margin+(slot%libraryGrid::columns)*(width+gap);
+        const float y=188+(slot/libraryGrid::columns)*(tileHeight+gap);
+        const auto& game=v.games[i];
+        const bool focus=i==selected;
+        if(focus) {
+            rectangle(x-8,y-8,width+16,tileHeight+16,.55f,.96f,.36f);
+            rectangle(x-3,y-3,width+6,tileHeight+6,.04f,.05f,.07f);
+        }
+        rectangle(x,y,width,tileHeight,.105f,.12f,.15f);
+        const auto found=bitmaps_.find(game.art);
+        if(found!=bitmaps_.end()) {
+            auto* bitmap=found->second.get();
+            const auto size=bitmap->GetSize();
+            const float scale=std::min(width/size.width,artHeight/size.height);
+            // Fit wide key art. Fill ordinary portrait covers with a small centered crop.
+            const float fill=std::max(width/size.width,artHeight/size.height);
+            const float ratio=fill<scale*1.3f?fill:scale;
+            const float w=std::min(width,size.width*ratio),h=std::min(artHeight,size.height*ratio);
+            const float left=x+(width-w)/2,top=y+(artHeight-h)/2;
+            const float sx=(size.width-w/ratio)/2,sy=(size.height-h/ratio)/2;
+            const D2D1_RECT_F dest{left,top,left+w,top+h},src{sx,sy,size.width-sx,size.height-sy};
+            d2d_->DrawBitmap(bitmap,&dest,focus?1.f:.87f,D2D1_INTERPOLATION_MODE_LINEAR,&src,nullptr);
+        } else {
+            // A slow or missing image never hides a title or prevents launch.
+            unsigned tone=0;
+            for(unsigned char ch:game.title)tone=tone*31+ch;
+            const float tint=(tone%7)*.018f;
+            rectangle(x,y,width,artHeight,.11f+tint,.18f,.28f-tint);
+            rectangle(x+20,y+25,46,5,.58f,.93f,.43f);
+            text(game.store,x+20,y+44,width-40,caption_.get(),.79f,.85f,.88f);
+            const D2D1_RECT_F clip{x,y+88,x+width,y+artHeight-12};
+            d2d_->PushAxisAlignedClip(&clip,D2D1_ANTIALIAS_MODE_ALIASED);
+            text(game.title,x+20,y+90,width-40,normal_.get(),.96f,.97f,1);
+            d2d_->PopAxisAlignedClip();
+        }
+        if(focus)rectangle(x,y+artHeight,width,tileHeight-artHeight,.55f,.96f,.36f);
+        const float ink=focus?.04f:.95f;
+        text(game.title,x+14,y+artHeight+11,width-28,caption_.get(),ink,ink,ink);
+    }
+    rectangle(margin,956,1728,1,.2f,.24f,.27f);
+    text("A   Play",margin,973,166,caption_.get(),.55f,.96f,.36f);
+    text("Menu   Settings",276,973,270,caption_.get(),.85f,.87f,.91f);
+    if(v.page||v.hasNext)text(v.page&&v.hasNext?"LB / RB   Change page":v.page?"LB   Previous page":"RB   Next page",
+                               560,973,380,caption_.get(),.85f,.87f,.91f);
+    text("Hold View + Menu to exit a game",970,973,460,small_.get(),.68f,.73f,.8f);
+    text("Hold View to sign out",1576,973,248,small_.get(),.68f,.73f,.8f);
+}
 void Renderer::drawSettings(const opennow::Snapshot& v,unsigned row) {
     text("Settings",96,64,1200,large_.get(),1,1,1);
     std::string plan=opennow::consoleName(v.limits.device.console);
@@ -164,7 +282,11 @@ void Renderer::drawSettings(const opennow::Snapshot& v,unsigned row) {
 }
 void Renderer::drawInterface(const opennow::Snapshot& v,unsigned selected,const SettingsPage& settings) {
     using opennow::Screen;
-    if(v.screen==Screen::library&&settings.open){drawSettings(v,settings.row);return;}
+    if(v.screen==Screen::library) {
+        if(settings.open)drawSettings(v,settings.row);
+        else drawLibrary(v,selected);
+        return;
+    }
     if(v.screen==Screen::streaming) {
         if(v.preferences.stats){rectangle(48,32,1500,38,0,0,0,.55f);text(v.stats,60,34,1480,small_.get(),.8f,1,.8f);}
         if(!v.inputReady)text("Connecting controller...",60,76,800,small_.get(),1,.85f,.4f);
@@ -182,18 +304,6 @@ void Renderer::drawInterface(const opennow::Snapshot& v,unsigned selected,const 
             qr(v.qrUrl,1180,230,600);
         } else help="A  Sign in";
         break;
-    case Screen::library:
-        text(v.message,96,190,1500,normal_.get(),.85f,.87f,.9f);
-        // Two columns of 12; a page can hold up to 60 store versions, so follow the selection.
-        for(unsigned first=selected/24*24,i=first;i<v.games.size()&&i<first+24;++i) {
-            const unsigned slot=i-first;const float x=96+(slot/12)*880.f,y=170+(slot%12)*64.f;
-            if(i==selected)rectangle(x-16,y-6,860,58,.2f,.45f,.12f);
-            text(v.games[i].title,x,y,640,item_.get(),1,1,1);
-            text(v.games[i].store,x+660,y+6,180,small_.get(),.65f,.68f,.75f);
-        }
-        text(std::to_string(v.games.empty()?0:selected+1)+" / "+std::to_string(v.games.size()),1500,56,340,small_.get(),.6f,.63f,.7f);
-        text("Page "+std::to_string(v.page+1)+(v.hasNext?"  (more: RB)":""),1500,84,340,small_.get(),.6f,.63f,.7f);
-        help="A  Play     Menu  Settings     LB / RB  Page     Hold View  Sign out";break;
     case Screen::launching:
         text(v.title,96,300,1700,large_.get(),1,1,1);text(v.message,96,390,1700,normal_.get(),.85f,.87f,.9f);help="B  Cancel";break;
     case Screen::error:

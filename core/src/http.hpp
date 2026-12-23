@@ -9,6 +9,7 @@ public:
     std::atomic_bool cancelled{false};
     Http() noexcept;
     ~Http();
+    void clearCloudOrigins() noexcept {cloudOriginCount_=0;}
     bool ready() const noexcept { return buffer_ != nullptr; }
     static Response request(void*, const char*, const char*, const char*, const char*, const char*) noexcept;
     // Same transport, but CloudMatch /v2/ calls carry the native Windows classic-streamer identity
@@ -19,7 +20,6 @@ private:
     static constexpr std::size_t limit = 2 * 1024 * 1024;
     char* buffer_ = nullptr;
     std::size_t size_ = 0;
-    char error_[CURL_ERROR_SIZE]{};
     char cloudOrigins_[64][272]{};
     unsigned cloudOriginCount_=0;
     bool nativeIdentity_=false;

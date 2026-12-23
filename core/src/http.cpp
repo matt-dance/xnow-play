@@ -40,6 +40,8 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     if (!self.buffer_) return {0,nullptr,0,"Could not initialize HTTPS"};
     secureErase(self.buffer_,self.size_); self.size_=0;
     if (self.cancelled.load()) return {0,nullptr,0,"Request cancelled"};
+    const bool artwork=artworkUrl(url);
+    if(artwork&&(bearer||device||body||std::strcmp(method,"GET")))return {0,nullptr,0,"Invalid artwork request"};
     bool cloud=trustedCloudUrl(url);
     if(!cloud)for(unsigned i=0;i<self.cloudOriginCount_;++i)
         if(sameCloudControlOrigin(url,self.cloudOrigins_[i])){cloud=true;break;}
@@ -51,7 +53,6 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     }
     if((bearer&&std::strlen(bearer)>16384)||(device&&std::strlen(device)>240))
         return {0,nullptr,0,"Oversized HTTP header value"};
-    self.error_[0]=0;
     auto* easy = curl_easy_init();
     if (!easy) return {0,nullptr,0,"Could not create HTTPS request"};
     curl_slist* headers = nullptr;
@@ -65,14 +66,14 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     // Upstream's native client (reqwest) sends neither Origin nor Referer to CloudMatch.
     const bool native=cloudmatch&&self.nativeIdentity_;
     if(!native){append("Origin: https://play.geforcenow.com");append("Referer: https://play.geforcenow.com/");}
-    append(native?"Accept: */*":"Accept: application/json, text/plain, */*");
+    append(artwork?"Accept: image/jpeg, image/png, image/*":native?"Accept: */*":"Accept: application/json, text/plain, */*");
     const bool nettest=cloudmatch&&std::strncmp(path,"/v2/nettestsession",18)==0;
-    append(cloudmatch&&!nettest?"Content-Type: text/plain":cloud?"Content-Type: application/json":"Content-Type: application/x-www-form-urlencoded; charset=UTF-8");
+    if(!artwork)append(cloudmatch&&!nettest?"Content-Type: text/plain":cloud?"Content-Type: application/json":"Content-Type: application/x-www-form-urlencoded; charset=UTF-8");
     char authorization[16512]{};
     if (bearer) { std::snprintf(authorization,sizeof(authorization),"Authorization: %s %s",cloud ? "GFNJWT" : "Bearer",bearer); append(authorization); }
     constexpr const char* nativeAgent="GFN-PC/30.0 (Windows NT 10.0) BifrostClientSDK/4.9 (38495286)";
     constexpr const char* browserAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
-    if (cloud) {
+    if (cloud&&!artwork) {
         // Since 2026-10-27 CloudMatch only assigns a WebRTC streamer (and sends an SDP offer) to a browser identity.
         append("nv-client-id: ec7e38d4-03af-4b58-b131-cfb0495903ab");
         if(cloudmatch&&!native){append("nv-client-type: BROWSER");append("nv-client-streamer: WEBRTC");append("nv-client-version: 2.0.89.154");append("nv-browser-type: CHROME");}
@@ -89,7 +90,6 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
         append("nv-device-os: STEAMOS"); append("nv-device-type: CONSOLE");
         append("nv-device-model: STEAMDECK"); append("nv-device-make: VALVE");
     }
-    curl_easy_setopt(easy,CURLOPT_ERRORBUFFER,self.error_);
     curl_easy_setopt(easy,CURLOPT_URL,url);
     curl_easy_setopt(easy,CURLOPT_USERAGENT,cloudmatch&&!native?browserAgent:cloud?nativeAgent:"Mozilla/5.0 (X11; Linux x86_64; Steam Deck) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
     curl_easy_setopt(easy,CURLOPT_HTTPHEADER,headers);
@@ -98,7 +98,7 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     curl_easy_setopt(easy,CURLOPT_CONNECTTIMEOUT,10L);
     const bool discovery=cloudmatch&&!std::strcmp(method,"GET")&&
         (!std::strncmp(path,"/v2/serverInfo",14)||!std::strcmp(path,"/v2/session"));
-    curl_easy_setopt(easy,CURLOPT_TIMEOUT,!cloud?5L:nettest||!std::strcmp(method,"DELETE")?8L:discovery?3L:20L);
+    curl_easy_setopt(easy,CURLOPT_TIMEOUT,artwork||!cloud?5L:nettest||!std::strcmp(method,"DELETE")?8L:discovery?3L:20L);
     curl_easy_setopt(easy,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(easy,CURLOPT_WRITEFUNCTION,&Http::write);
     curl_easy_setopt(easy,CURLOPT_WRITEDATA,&self);
@@ -122,7 +122,7 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     if(result==CURLE_OK&&curl_easy_getinfo(easy,CURLINFO_PRETRANSFER_TIME,&pretransfer)==CURLE_OK&&
        curl_easy_getinfo(easy,CURLINFO_STARTTRANSFER_TIME,&firstByte)==CURLE_OK&&firstByte>=pretransfer&&firstByte-pretransfer<60.0)
         roundTripMs=static_cast<unsigned>((firstByte-pretransfer)*1000.0+0.5);
-    if (result!=CURLE_OK) {
+    if (result!=CURLE_OK&&!self.cancelled) {
         long osError=0;curl_easy_getinfo(easy,CURLINFO_OS_ERRNO,&osError);
         char note[384];
         std::snprintf(note,sizeof(note),"HTTP curl=%d os_errno=%ld %s",static_cast<int>(result),osError,curl_easy_strerror(result));
@@ -132,7 +132,7 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     // curl duplicates header strings; clear the bearer before freeing its list.
     for (auto* h=headers; h; h=h->next) if (h->data) secureErase(h->data,std::strlen(h->data));
     curl_slist_free_all(headers); secureErase(authorization,sizeof(authorization));
-    return {status,self.buffer_,self.size_,result == CURLE_OK ? nullptr : (self.error_[0] ? self.error_ : curl_easy_strerror(result)),roundTripMs};
+    return {status,self.buffer_,self.size_,result == CURLE_OK ? nullptr : curl_easy_strerror(result),roundTripMs};
 }
 Response Http::requestNative(void* ptr,const char* method,const char* url,const char* body,const char* bearer,const char* device) noexcept {
     auto& self=*static_cast<Http*>(ptr);

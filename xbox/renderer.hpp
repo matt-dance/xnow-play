@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "app.hpp"
+#include "covers.hpp"
+#include <map>
 #include <d2d1_3.h>
 #include <d3d11_4.h>
 #include <dwrite_3.h>
@@ -23,6 +25,8 @@ public:
 private:
     bool drawVideo(VideoDecoder&);
     void drawInterface(const opennow::Snapshot&,unsigned selected,const SettingsPage&);
+    void drawLibrary(const opennow::Snapshot&,unsigned selected);
+    void updateCovers(const opennow::Snapshot&,unsigned selected);
     void drawSettings(const opennow::Snapshot&,unsigned row);
     void text(std::string_view,float x,float y,float width,IDWriteTextFormat*,float r,float g,float b,float a=1);
     void rectangle(float x,float y,float w,float h,float r,float g,float b,float a=1);
@@ -33,7 +37,10 @@ private:
     winrt::com_ptr<ID3D11VertexShader> vertex_;winrt::com_ptr<ID3D11PixelShader> pixel_;
     winrt::com_ptr<ID3D11Buffer> constants_;winrt::com_ptr<ID3D11SamplerState> sampler_;
     winrt::com_ptr<ID2D1DeviceContext> d2d_;winrt::com_ptr<ID2D1Bitmap1> canvas_;winrt::com_ptr<ID2D1SolidColorBrush> brush_;
-    winrt::com_ptr<IDWriteFactory> write_;winrt::com_ptr<IDWriteTextFormat> large_,normal_,small_,item_;
+    winrt::com_ptr<IDWriteFactory> write_;winrt::com_ptr<IDWriteTextFormat> large_,normal_,small_,item_,caption_,headline_;
+    Covers covers_;
+    std::vector<std::string> visible_;
+    std::map<std::string,winrt::com_ptr<ID2D1Bitmap1>> bitmaps_;
     float width_=1920,height_=1080;
     AVFrame* current_=nullptr;bool viewFailed_=false;
 };

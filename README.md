@@ -17,12 +17,17 @@ OpenNOW clients do, so use it at your own account's risk.
 
 | Button | Action |
 | --- | --- |
+| D-pad or left stick | Move through the six-column cover grid |
 | A | Sign in, play the selected game |
-| B | Cancel the queue, leave an error |
+| B | Cancel the queue, leave an error, or sign out when login recovery offers it |
 | Menu (library) | Settings |
 | LB / RB | Previous / next library page |
 | Hold View + Menu | Leave the game and end the cloud session |
 | Hold View (library) | Sign out |
+
+The library shows up to two rows of six games. Move down to scroll within a page. LB and RB fetch adjacent
+pages. The focused title and store appear above the grid. You can launch while covers load. Missing artwork
+falls back to a text tile. Cover requests go to NVIDIA's image host without account credentials.
 
 ## Settings
 
@@ -53,7 +58,7 @@ git clone https://github.com/microsoft/vcpkg .vcpkg && .vcpkg/bootstrap-vcpkg.sh
 brew install cmake ninja pkgconf
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVCPKG_TARGET_TRIPLET=arm64-osx-release \
   -DCMAKE_TOOLCHAIN_FILE=.vcpkg/scripts/buildsystems/vcpkg.cmake
-cmake --build build && build/core-test
+cmake --build build && ctest --test-dir build --output-on-failure
 build/opennow-cli                        # sign in, then list your library
 build/opennow-cli --game "slime rancher" --seconds 30  # stream one game to state/video.h264
 build/opennow-cli --regions              # data centers and their delay
@@ -77,11 +82,11 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 ## Known limits
 
 - Up to 1440p120 SDR, stereo. 4K and HDR need NVIDIA's native protocol, which is not ported yet.
-- No keyboard, mouse, search or box art.
+- No keyboard, mouse or search.
 - One controller.
 - Plans whose queue shows ads cannot start a game, because the app does not play them.
-- A cloud session is ended when you leave a game, or on the next start if the app was killed first. The app never
-  ends a session it did not start.
+- If the app is killed, it retries cleanup of its recorded session when the owner signs back in.
+  It does not stop sessions discovered on other devices.
 
 ## License
 

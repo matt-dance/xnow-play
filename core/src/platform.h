@@ -15,6 +15,7 @@ void opennow_media_note(const char* line);
 void opennow_set_paths(const char* storage, const char* assets);
 /* Opens storage/name for the log, keeping the previous run's as name.prev. */
 void opennow_open_log(const char* name, int also_stderr);
+void opennow_close_log(void);
 const char* opennow_storage_root(void);
 const char* opennow_storage_file(const char* name);
 const char* opennow_app_file(const char* name);

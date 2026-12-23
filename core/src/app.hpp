@@ -17,7 +17,7 @@
 #include <vector>
 namespace opennow {
 enum class Screen { starting, signIn, loading, library, launching, streaming, error };
-struct LibraryItem { std::string title,store; bool operator==(const LibraryItem&) const=default; };
+struct LibraryItem { std::string title,store,art; bool operator==(const LibraryItem&) const=default; };
 struct Snapshot {
     Screen screen=Screen::starting;
     std::string message;                 // one line for the user
@@ -29,13 +29,20 @@ struct Snapshot {
     int queuePosition=-1;
     std::string stats;                   // streaming
     int streamHeight=0,streamFps=0;      // what NVIDIA accepted
-    bool inputReady=false,signedIn=false;
+    bool inputReady=false,signedIn=false,canSignOut=false;
     Preferences preferences;Limits limits;    // the plan inside limits is empty until NVIDIA reports it
     std::vector<Region> regions;bool measuring=false;
 };
 class App {
 public:
     App(VideoSink&,AudioSink&,const Device&);
+    // Alternative transport and monotonic clock for offline lifecycle tests.
+    struct Services {
+        Request request;
+        void* context;
+        std::uint64_t (*clockUs)(void*);
+    };
+    App(VideoSink&,AudioSink&,const Device&,Services);
     ~App();                              // same as shutdown()
     App(const App&)=delete;
     App& operator=(const App&)=delete;

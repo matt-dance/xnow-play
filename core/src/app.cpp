@@ -13,7 +13,7 @@ namespace opennow {
 namespace {
 // The cloud session this app started. Written once it exists and removed once NVIDIA confirms it
 // ended, so a crash or a failed DELETE is cleaned up on the next start instead of using play time.
-struct SessionRecord {char magic[8]="ONSESS1",id[128]{},control[512]{};};
+struct SessionRecord {char magic[8]="ONSESS2",id[128]{},control[512]{},owner[1024]{};};
 std::string newDeviceId() {
     unsigned char r[16];if(!randomBytes(r,sizeof(r)))return {};
     r[6]=(r[6]&15)|64;r[8]=(r[8]&63)|128;
@@ -25,11 +25,16 @@ std::string newDeviceId() {
 struct App::Worker {
     enum class Kind {signIn,signOut,launch,page,back,preferences,measure};
     struct Command {Kind kind;int value=0;};
-    Worker(VideoSink& v,AudioSink& a,const Device& d):media(v,a),stream(media),
-        login(Http::request,&http,opennow_storage_file("account.bin")),cloud(Http::request,&http,Http::allowCloudEndpoint) {
+    Worker(VideoSink& v,AudioSink& a,const Device& d,Services services):services_(services),media(v,a),stream(media),
+        login(request(),context(http),opennow_storage_file("account.bin")),
+        cloud(request(),context(http),services.request?nullptr:Http::allowCloudEndpoint) {
         limits.device=d;preferences=loadPreferences(opennow_storage_file("settings.txt"),limits);
         view.preferences=wanted=preferences;view.limits=limits;
     }
+    Services services_;
+    Request request() const {return services_.request?services_.request:Http::request;}
+    void* context(Http& transport) const {return services_.request?services_.context:&transport;}
+    std::uint64_t clockUs() const {return services_.clockUs?services_.clockUs(services_.context):opennow_clock_us();}
     Http http,refreshHttp;
     Media media;Stream stream;Login login;Cloud cloud;
     char device[37]{};
@@ -38,7 +43,8 @@ struct App::Worker {
     Snapshot view;Preferences wanted;std::deque<Command> commands;GamepadState pad;std::optional<Rumble> rumble;
     // Worker thread only.
     Preferences preferences;Limits limits;std::uint64_t planDue=0;
-    std::string failure;bool libraryLoaded=false,recorded=false,cleanupPending=false;
+    std::string failure;bool libraryLoaded=false,cleanupPending=false;
+    std::string recordedId,recordedControl;
     std::uint64_t nextStats=0,nextCleanup=0;unsigned lastFrames=0,lastBytes=0,lastShown=0;std::string stats;
 
     void post(Kind kind,int value=0) {std::lock_guard g(lock);commands.push_back({kind,value});}
@@ -55,45 +61,63 @@ struct App::Worker {
         Subscription plan;
         if(cloud.fetchSubscription(login.cloudToken(),device,login.userId(),plan)) {
             const bool first=!limits.plan.loaded;limits.plan=plan;planDue=now+600000000;
-            if(first){char note[128];const auto most=subscriptionMaximum(plan);std::snprintf(note,sizeof(note),"PLAN tier=%s most=%dx%d@%d profiles=%u%s 1440p120=%d",plan.tier,most.width,most.height,most.fps,plan.profileCount,
+            if(first){char note[128];const auto most=subscriptionMaximum(plan);std::snprintf(note,sizeof(note),"PLAN most=%dx%d@%d profiles=%u%s 1440p120=%d",most.width,most.height,most.fps,plan.profileCount,
                 plan.profileCount==Subscription::maxProfiles?" (list cut)":"",subscriptionAllows(plan,2560,1440,120));opennow_media_note(note);}
         } else planDue=now+60000000;
     }
     bool record() {
         const auto& s=cloud.session();if(!*s.id)return false;
         SessionRecord r;std::snprintf(r.id,sizeof(r.id),"%s",s.id);std::snprintf(r.control,sizeof(r.control),"%s",cloud.controlBase());
-        return secureStore::write(opennow_storage_file("session.bin"),&r,sizeof(r));
+        std::snprintf(r.owner,sizeof(r.owner),"%s",login.userId());
+        if(!secureStore::write(opennow_storage_file("session.bin"),&r,sizeof(r)))return false;
+        recordedId=r.id;recordedControl=r.control;
+        return true;
+    }
+    void forgetRecord() {
+        if(!secureStore::remove(opennow_storage_file("session.bin")))opennow_media_note("SESSION could not remove record");
+        recordedId.clear();recordedControl.clear();cleanupPending=false;
     }
     // Ends the session this app owns. False keeps the record, and the worker retries.
     bool endSession() {
         http.cancelled=false;const bool had=*cloud.session().id;
         if(had&&!cloud.stop(login.cloudToken(),device)) {
-            opennow_media_note("SESSION end failed; will retry");cleanupPending=true;nextCleanup=opennow_clock_us()+10000000;return false;
+            opennow_media_note("SESSION end failed; will retry");cleanupPending=true;nextCleanup=clockUs()+10000000;return false;
         }
-        secureStore::remove(opennow_storage_file("session.bin"));
-        if(had)opennow_media_note("SESSION ended");
-        recorded=cleanupPending=false;return true;
+        if(had){forgetRecord();opennow_media_note("SESSION ended");}
+        return true;
     }
     void endLeftover() {
         std::vector<unsigned char> bytes;SessionRecord r;
         if(!secureStore::read(opennow_storage_file("session.bin"),bytes,sizeof(r)))return;
-        if(bytes.size()!=sizeof(r)){secureStore::remove(opennow_storage_file("session.bin"));return;}
-        std::memcpy(&r,bytes.data(),sizeof(r));
-        if(std::memcmp(r.magic,"ONSESS1",8)||!std::memchr(r.id,0,sizeof(r.id))||!std::memchr(r.control,0,sizeof(r.control))||
+        // Build 8 has the same prefix, without an owner field.
+        const bool legacy=bytes.size()==offsetof(SessionRecord,owner)&&!std::memcmp(bytes.data(),"ONSESS1",8);
+        if(!legacy&&(bytes.size()!=sizeof(r)||std::memcmp(bytes.data(),"ONSESS2",8))){forgetRecord();return;}
+        std::memcpy(&r,bytes.data(),bytes.size());
+        if(!legacy&&(!std::memchr(r.owner,0,sizeof(r.owner))||std::strcmp(r.owner,login.userId())))return;
+        if(!std::memchr(r.id,0,sizeof(r.id))||!std::memchr(r.control,0,sizeof(r.control))||
            !cloud.adoptSession(r.id,r.control)){secureStore::remove(opennow_storage_file("session.bin"));return;}
         opennow_media_note("SESSION ending one left by an earlier run");
         show(Screen::loading,"Ending the cloud session left running last time...");
         endSession();
     }
+    void resetAccount() {
+        // A rejected refresh can sign us out without a signOut command. Keep any saved
+        // session for its owner to clean up after re-authenticating.
+        stream.stop();cloud.reset();http.clearCloudOrigins();
+        libraryLoaded=cleanupPending=false;recordedId.clear();recordedControl.clear();
+        limits.plan={};planDue=0;failure.clear();stats.clear();
+        std::lock_guard g(lock);
+        pad={};rumble.reset();view={};view.limits=limits;view.preferences=wanted;
+    }
     void handle(const Command& c) {
-        const auto now=opennow_clock_us()/1000000;
+        const auto now=clockUs()/1000000;
         const bool authenticated=login.view().state==State::authenticated,idle=!*cloud.session().id;
         switch(c.kind) {
         case Kind::signIn:if(!authenticated)login.begin(device,now);break;
         case Kind::signOut:
             stream.stop();
             if(!endSession()){failure="Could not end the cloud session, so you are still signed in. Try again";return;}
-            login.cancel();cloud.reset();libraryLoaded=false;limits.plan={};planDue=0;failure.clear();break;
+            login.cancel();resetAccount();break;
         case Kind::launch:
             if(authenticated&&idle&&failure.empty()&&c.value>=0&&static_cast<unsigned>(c.value)<cloud.library().count) {
                 show(Screen::launching,"Starting...");
@@ -123,7 +147,7 @@ struct App::Worker {
                 const unsigned measured=cloud.measureRegions(login.cloudToken(),device);
                 char note[80];std::snprintf(note,sizeof(note),"REGIONS measured %u of %u",measured,cloud.network().count);opennow_media_note(note);
             }
-            publish(opennow_clock_us()); // the delays and the end of measuring appear together
+            publish(clockUs()); // the delays and the end of measuring appear together
             {std::lock_guard g(lock);view.measuring=false;}
             break;
         case Kind::back:
@@ -140,15 +164,21 @@ struct App::Worker {
             Command c;{std::lock_guard g(lock);if(commands.empty())break;c=commands.front();commands.pop_front();}
             handle(c);
         }
-        const auto now=opennow_clock_us();
-        login.tickAsync(now/1000000,Http::request,&refreshHttp);
+        const auto now=clockUs();
+        const bool wasAuthenticated=login.view().state==State::authenticated;
+        login.tickAsync(now/1000000,request(),context(refreshHttp));
         if(login.view().state==State::authenticated) {
-            if(!libraryLoaded){if(!*cloud.session().id)endLeftover();if(!cleanupPending)loadLibrary(0,1);}
-            else if(cleanupPending&&now>=nextCleanup&&!stream.active()&&endSession())failure.clear();
+            if(cleanupPending&&now>=nextCleanup&&!stream.active()&&endSession())failure.clear();
+            if(!libraryLoaded&&!cleanupPending){
+                if(!*cloud.session().id)endLeftover();
+                if(!cleanupPending)loadLibrary(0,1);
+            }
             if(libraryLoaded&&!*cloud.session().id&&now>=planDue)loadPlan(now);
             cloud.tick(login.cloudToken(),device,now/1000000);
-            if(*cloud.session().id&&!recorded&&!cleanupPending) {
-                recorded=true;
+            // Polling can confirm the end of a queued session without calling stop().
+            if(!*cloud.session().id&&!recordedId.empty())forgetRecord();
+            if(*cloud.session().id&&!cleanupPending&&
+               (recordedId!=cloud.session().id||recordedControl!=cloud.controlBase())) {
                 if(!record()){opennow_media_note("SESSION record failed; ending it");failure="Could not save the session record, so the game was not started";endSession();}
             }
             const auto& v=cloud.view();
@@ -156,7 +186,8 @@ struct App::Worker {
                 if(v.adsRequired) {
                     failure="Your plan's queue requires watching ads, which this test app cannot play";endSession();
                 } else if(v.state==CloudState::failed&&(v.launchError||*cloud.session().id)) {
-                    failure=v.message;opennow_media_note(("LAUNCH failed: "+failure).c_str());
+                    // Transport and service messages can contain addresses. Keep them out of logs.
+                    failure=v.message;opennow_media_note("LAUNCH failed");
                     if(*cloud.session().id)endSession();
                 } else if(v.state==CloudState::ready&&!stream.active()) {
                     const auto& s=cloud.session().settings;char note[128];
@@ -166,7 +197,7 @@ struct App::Worker {
                     if(!stream.start(cloud.session(),device)){failure=stream.status();stream.stop();endSession();}
                 }
             }
-        }
+        } else if(wasAuthenticated)resetAccount();
         if(stream.active()) {
             GamepadState state;{std::lock_guard g(lock);state=pad;}
             stream.input(state,now);stream.tick(now);
@@ -188,7 +219,7 @@ struct App::Worker {
         }
         const auto& l=login.view();const auto& c=cloud.view();
         std::lock_guard g(lock);
-        view.signedIn=l.state==State::authenticated;view.inputReady=stream.inputReady();view.stats=stats;view.queuePosition=c.queuePosition;
+        view.canSignOut=l.canSignOut;view.signedIn=l.state==State::authenticated;view.inputReady=stream.inputReady();view.stats=stats;view.queuePosition=c.queuePosition;
         if(!view.signedIn) {
             const bool waiting=l.state==State::waiting;
             view.screen=l.state==State::requesting?Screen::starting:Screen::signIn;view.message=l.message;
@@ -208,23 +239,24 @@ struct App::Worker {
         view.screen=Screen::library;view.message=lib.count?"":"No games in this library. Add one on play.geforcenow.com first";
         view.page=lib.page;view.hasNext=lib.hasNext;
         view.games.resize(lib.count);
-        for(unsigned i=0;i<lib.count;++i)view.games[i]={lib.games[i].title,lib.games[i].store};
+        for(unsigned i=0;i<lib.count;++i)view.games[i]={lib.games[i].title,lib.games[i].store,lib.games[i].art};
     }
     void run() {
         const auto id=newDeviceId();
         if(id.empty()||!http.ready()||!refreshHttp.ready()){show(Screen::error,"Could not start secure networking");return;}
         std::memcpy(device,id.c_str(),sizeof(device));
-        login.restore(device,opennow_clock_us()/1000000);
+        login.restore(device,clockUs()/1000000);
         while(!quit) {
             step();
             if(!stream.active())std::this_thread::sleep_for(std::chrono::milliseconds(10)); // the stream paces itself
         }
-        refreshHttp.cancelled=true;login.finishAsync(opennow_clock_us()/1000000);
+        refreshHttp.cancelled=true;login.finishAsync(clockUs()/1000000);
         stream.stop();
         if(*cloud.session().id)endSession();
     }
 };
-App::App(VideoSink& v,AudioSink& a,const Device& d):worker_(std::make_unique<Worker>(v,a,d)) {}
+App::App(VideoSink& v,AudioSink& a,const Device& d):App(v,a,d,{}) {}
+App::App(VideoSink& v,AudioSink& a,const Device& d,Services services):worker_(std::make_unique<Worker>(v,a,d,services)) {}
 App::~App() {shutdown();}
 void App::start() {worker_->thread=std::thread([w=worker_.get()]{w->run();});}
 Snapshot App::snapshot() const {std::lock_guard g(worker_->lock);return worker_->view;}

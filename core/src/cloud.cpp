@@ -496,7 +496,7 @@ void Cloud::reset() noexcept {
     const unsigned revision=view_.revision,libraryRevision=library_.revision;
     view_={};library_={};view_.revision=revision;library_.revision=libraryRevision;
     base_[0]=allocationBase_[0]=vpc_[0]=search_[0]=0;
-    network_.endpoint[0]=network_.server[0]=network_.error[0]=0;
+    network_={};secureErase(regionOrigins_,sizeof(regionOrigins_));
     for(auto& cursor:browseCursors_)cursor[0]=0;
     for(auto& cursor:libraryCursors_)cursor[0]=0;
 }

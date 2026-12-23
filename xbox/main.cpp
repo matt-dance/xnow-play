@@ -3,6 +3,7 @@
 #include "app.hpp"
 #include "audio_output.hpp"
 #include "console.hpp"
+#include "library_grid.hpp"
 #include "platform.h"
 #include "renderer.hpp"
 #include "video_decoder.hpp"
@@ -123,17 +124,15 @@ private:
             return;
         } else if(pressed&opennow::padMenu){settings_.open=true;return;}
         const auto count=static_cast<unsigned>(view.games.size());
-        if(selected_>=count)selected_=0;
-        if(view.screen==Screen::signIn&&(pressed&opennow::padA)&&view.code.empty())app_->signIn();
+        if(!view.signedIn||(view.screen==Screen::library&&selected_>=count))selected_=0;
+        if(view.canSignOut&&(pressed&opennow::padB))app_->signOut();
+        else if(view.screen==Screen::signIn&&(pressed&opennow::padA)&&view.code.empty())app_->signIn();
         if((view.screen==Screen::launching||view.screen==Screen::error)&&(pressed&opennow::padB))app_->back();
-        if(view.screen==Screen::library&&count) {
-            if(dy>0&&selected_+1<count)++selected_;
-            if(dy<0&&selected_)--selected_;
-            if(dx>0&&selected_+12<count)selected_+=12;
-            if(dx<0&&selected_>=12)selected_-=12;
-            if(pressed&opennow::padA)app_->launch(selected_);
-            if(pressed&opennow::padRB){app_->page(1);selected_=0;}
-            if(pressed&opennow::padLB){app_->page(-1);selected_=0;}
+        if(view.screen==Screen::library) {
+            selected_=libraryGrid::move(selected_,count,dx,dy);
+            if(count&&(pressed&opennow::padA))app_->launch(selected_);
+            else if(view.hasNext&&(pressed&opennow::padRB)){app_->page(1);selected_=0;}
+            else if(view.page&&(pressed&opennow::padLB)){app_->page(-1);selected_=0;}
         }
     }
     std::unique_ptr<Renderer> renderer_;std::unique_ptr<VideoDecoder> decoder_;AudioOutput audio_;
