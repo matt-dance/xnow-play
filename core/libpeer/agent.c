@@ -393,6 +393,12 @@ int agent_recv_nonblocking(Agent* agent, uint8_t* buf, int len) {
   return agent_recv_with_timeout(agent, buf, len, 0);
 }
 
+int agent_wait(Agent* agent, int timeout_ms, void* wake_handle) {
+  if (!agent)
+    return -1;
+  return udp_socket_wait_wake(&agent->udp_sockets[0], timeout_ms, wake_handle);
+}
+
 void agent_set_remote_description(Agent* agent, char* description) {
   /*
   a=ice-ufrag:Iexb

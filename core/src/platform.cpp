@@ -78,6 +78,14 @@ void opennow_media_note(const char* line) {
 const char* opennow_storage_root(void) { return storageRoot.c_str(); }
 const char* opennow_storage_file(const char* name) { return resolve(storageFiles, storageRoot, name); }
 const char* opennow_app_file(const char* name) { return resolve(assetFiles, assetRoot, name); }
+void opennow_raise_thread_priority(int level) {
+#ifdef _WIN32
+    const int prio = level >= 2 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL;
+    SetThreadPriority(GetCurrentThread(), prio);
+#else
+    (void)level;
+#endif
+}
 }
 
 // libpeer's logger (LOG_REDIRECT). Warnings and errors only; see LOG_LEVEL in CMakeLists.txt.

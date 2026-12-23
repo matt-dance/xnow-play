@@ -47,7 +47,7 @@ public:
     std::atomic_uint frames{0},presented{0},videoBytes{0},idrFrames{0},queueDrops{0},corruptFrames{0},recoveryResets{0};
     std::atomic_int decodedWidth{0},decodedHeight{0},decodeError{0};
     std::atomic_bool actualHdr{false};
-    std::atomic_uint decodeUs{0};                         // latest unit
+    std::atomic_uint queueUs{0},decodeUs{0},renderUs{0};  // latest frame pipeline latency stages
     std::atomic_uint audioPackets{0},audioErrors{0},audioRecovered{0},audioConcealed{0},audioUnderruns{0},
         audioChannels{0},audioBytes{0},audioSamples{0},audioQueueFrames{0},audioDroppedFrames{0},
         audioFecAttempts{0},audioStereoFallbacks{0};

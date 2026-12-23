@@ -20,6 +20,10 @@ int udp_socket_bind(UdpSocket* udp_socket, int port);
 // 1 when a datagram can be read, 0 on timeout, negative on error.
 int udp_socket_wait(UdpSocket* udp_socket, int timeout_ms);
 
+// Like udp_socket_wait, but also wakes early (returning 2) when wake_handle signals
+// (Win32 HANDLE on _WIN32, pointer to readable file descriptor on POSIX).
+int udp_socket_wait_wake(UdpSocket* udp_socket, int timeout_ms, void* wake_handle);
+
 void udp_socket_close(UdpSocket* udp_socket);
 
 int udp_socket_sendto(UdpSocket* udp_socket, Address* bind_addr, const uint8_t* buf, int len);

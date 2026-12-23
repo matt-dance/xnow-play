@@ -12,7 +12,7 @@ class PlayoutQueue
     {
         outputChannels_ = channels == 8 ? 8 : 2;
         read_ = used_ = peak_ = dropped_ = underruns_ = 0;
-        target_ = 960;
+        target_ = 480; // 10 ms initial jitter target; adaptive bump raises to 20/30/40 ms on underrun
         packetFrames_ = 0;
         primed_ = false;
         levelSum_.fill(0.0);
@@ -106,7 +106,7 @@ class PlayoutQueue
   private:
     std::array<std::int16_t, capacity * 8> pcm_{};
     unsigned outputChannels_ = 2, read_ = 0, used_ = 0, peak_ = 0, dropped_ = 0, underruns_ = 0,
-             target_ = 960, packetFrames_ = 0;
+             target_ = 480, packetFrames_ = 0;
     bool primed_ = false;
     std::array<double, 8> levelSum_{};
     unsigned long long levelFrames_ = 0;

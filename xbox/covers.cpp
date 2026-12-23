@@ -22,8 +22,9 @@ bool decode(Cover& cover,const opennow::Response& response) {
     auto decoder=BitmapDecoder::CreateAsync(stream).get();
     const auto w=decoder.PixelWidth(),h=decoder.PixelHeight();
     if(!w||!h||w>8192||h>8192||w*h>16000000)return false;
-    // Keep a little extra detail for high-resolution displays.
-    const float scale=std::min({1.f,480.f/w,640.f/h});
+    // Keep crisp detail for portrait covers (480x640) and widescreen hero backdrops (960x540).
+    const float maxW=w>h?960.f:480.f,maxH=w>h?540.f:640.f;
+    const float scale=std::min({1.f,maxW/w,maxH/h});
     cover.width=std::max(1u,static_cast<unsigned>(w*scale));
     cover.height=std::max(1u,static_cast<unsigned>(h*scale));
     BitmapTransform transform;

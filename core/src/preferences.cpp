@@ -106,6 +106,7 @@ void change(Preferences& p,Setting setting,int direction,const Limits& limits,co
     case Setting::deadzone:p.deadzone=std::clamp(p.deadzone+step*2,0,30);break;
     case Setting::vibration:p.vibration=!p.vibration;break;
     case Setting::stats:p.stats=!p.stats;break;
+    case Setting::lowLatencySync:p.allowTearing=!p.allowTearing;break;
     case Setting::count:break;
     }
 }
@@ -125,7 +126,8 @@ std::vector<SettingRow> settingRows(const Preferences& p,const Limits& limits,co
     const std::string codec=p.codec==CodecChoice::automatic?std::string("Automatic (")+(usesHevc(p)?"HEVC)":"H.264)"):codecName(p.codec);
     return {{"Preset",presets[static_cast<int>(currentPreset(p,limits))]},{"Resolution",std::to_string(widthFor(p.height))+" x "+std::to_string(p.height)},
         {"Frame rate",std::to_string(p.fps)+" FPS"},{"Maximum bitrate",std::to_string(p.mbps)+" Mb/s"},{"Video codec",codec},{"Data center",region},
-        {"Stick dead zone",std::to_string(p.deadzone)+"%"},{"Vibration",p.vibration?"On":"Off"},{"Stream statistics",p.stats?"Shown":"Hidden"}};
+        {"Stick dead zone",std::to_string(p.deadzone)+"%"},{"Vibration",p.vibration?"On":"Off"},{"Stream statistics",p.stats?"Shown":"Hidden"},
+        {"Low-latency VRR / tearing",p.allowTearing?"On (min latency)":"Off (VSync)"}};
 }
 std::string settingHelp(Setting setting,const Preferences& p,const Limits& limits) {
     switch(setting) {
@@ -142,6 +144,9 @@ std::string settingHelp(Setting setting,const Preferences& p,const Limits& limit
     case Setting::codec:return "H.264 stops at 1080p60 on Xbox. HEVC goes higher and looks better at the same bitrate.";
     case Setting::region:return "Nearer is usually better. X measures the delay to each data center.";
     case Setting::deadzone:return "Raise it if the camera drifts. Lower it for finer aim.";
+    case Setting::vibration:return "Pass cloud controller rumble motors through to your Xbox controller.";
+    case Setting::stats:return "Show the live FPS, bitrate, network RTT, and decode latency overlay while playing.";
+    case Setting::lowLatencySync:return "Skips VSync wait for the lowest display latency. Best on VRR/FreeSync displays; may tear on fixed-refresh TVs.";
     default:return "";
     }
 }
@@ -156,6 +161,7 @@ Preferences loadPreferences(const char* path,const Limits& limits) {
         else if(key=="height")p.height=n;else if(key=="fps")p.fps=n;else if(key=="mbps")p.mbps=n;
         else if(key=="codec"&&n>=0&&n<=2)p.codec=static_cast<CodecChoice>(n);
         else if(key=="deadzone")p.deadzone=n;else if(key=="vibration")p.vibration=n!=0;else if(key=="stats")p.stats=n!=0;
+        else if(key=="tearing")p.allowTearing=n!=0;
     }
     constrain(p,limits);return p;
 }
@@ -164,7 +170,7 @@ bool savePreferences(const char* path,const Preferences& p) noexcept try {
     {
         std::ofstream file(temporary,std::ios::trunc);
         file<<"height="<<p.height<<"\nfps="<<p.fps<<"\nmbps="<<p.mbps<<"\ncodec="<<static_cast<int>(p.codec)<<"\nregion="<<p.region
-            <<"\ndeadzone="<<p.deadzone<<"\nvibration="<<p.vibration<<"\nstats="<<p.stats<<"\n";
+            <<"\ndeadzone="<<p.deadzone<<"\nvibration="<<p.vibration<<"\nstats="<<p.stats<<"\ntearing="<<p.allowTearing<<"\n";
         file.close();if(!file)return false;
     }
     std::error_code error;std::filesystem::rename(temporary,path,error);return !error;

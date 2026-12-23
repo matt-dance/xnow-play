@@ -5,14 +5,14 @@
 #include <cstdint>
 #include <winrt/base.h>
 #include <xaudio2.h>
-// 48 kHz stereo through XAudio2, four 5.3 ms blocks deep.
+// 48 kHz stereo through XAudio2, three 5.3 ms blocks deep (~16 ms hardware queue).
 class AudioOutput final:public opennow::AudioSink,private IXAudio2VoiceCallback {
 public:
     ~AudioOutput() {stop();}
     bool start(opennow::audio::Receiver&) override;
     void stop() override;
 private:
-    static constexpr unsigned blocks=4,frames=256;
+    static constexpr unsigned blocks=3,frames=256;
     void submit(unsigned) noexcept;
     void STDMETHODCALLTYPE OnBufferEnd(void* context) noexcept override;
     void STDMETHODCALLTYPE OnVoiceProcessingPassStart(UINT32) noexcept override {}

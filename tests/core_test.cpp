@@ -4,11 +4,15 @@
 #include "../xbox/library_grid.hpp"
 #include "platform.h"
 #include "secure_store.hpp"
+#include "stream/audio_playout.hpp"
 #include "stream/input_wire.hpp"
 extern "C" {
 #include "peer.h"
 #include "socket.h"
 }
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +48,13 @@ void libraryNavigation() {
     CHECK(artworkUrl("https://img.nvidiagrid.net/apps/example/cover.jpg"));
     CHECK(!artworkUrl("https://example.com/apps/cover.jpg"));
     CHECK(!artworkUrl("https://img.nvidiagrid.net/apps/../private"));
+    // Console Mode asymmetric grid (2x1 featured hero card at index 0 + 5-column rows) & keyboard.
+    CHECK(consoleGrid::cellOf(0,true).colSpan==2&&consoleGrid::cellOf(1,true).col==2&&consoleGrid::cellOf(4,true).row==1&&consoleGrid::cellOf(4,true).col==0);
+    CHECK(consoleGrid::move(0,12,1,0,true)==1&&consoleGrid::move(0,12,0,1,true)==4);
+    CHECK(consoleGrid::move(4,12,0,-1,true)==0&&consoleGrid::move(5,12,0,-1,true)==0&&consoleGrid::move(6,12,0,-1,true)==1);
+    CHECK(consoleGrid::firstRow(0,true)==0&&consoleGrid::firstRow(8,true)==0&&consoleGrid::firstRow(9,true)==1);
+    CHECK(consoleGrid::move(0,10,0,1,false)==5&&consoleGrid::move(5,10,0,-1,false)==0);
+    CHECK(!std::strcmp(consoleKeyboard::label(1,0),"Q")&&!std::strcmp(consoleKeyboard::label(3,9),"GO"));
 }
 void gamepad() {
     CHECK(stick(0.04,0,5)==std::pair(std::int16_t(0),std::int16_t(0)));
@@ -70,6 +81,16 @@ void audioBlock() {
         for(int i=0;i<512;++i)CHECK(block[i]==0);
         for(int i=512;i<512+64;++i)CHECK(block[i]==0x5a5a);
     }
+    // Tightened 10 ms initial audio jitter buffer target (480 frames @ 48 kHz) still adapts on underrun.
+    audio::PlayoutQueue queue;
+    CHECK(queue.open(2)&&queue.target()==480);
+    std::int16_t in[256*2],out[256*2];
+    std::fill(std::begin(in),std::end(in),std::int16_t(1234));
+    queue.push(in,256,2);queue.pop(out);CHECK(out[0]==0); // not yet primed (256 < 480+256)
+    queue.push(in,256,2);queue.push(in,256,2); // 768 >= 736 -> primes
+    queue.pop(out);CHECK(out[0]==1234);
+    queue.pop(out);queue.pop(out); // drains 768 frames cleanly
+    queue.pop(out);CHECK(queue.underruns()==1&&queue.target()==960); // underrun expands target by 10 ms
 }
 void media() {
     FakeVideo video;FakeAudio audio;Media m(video,audio);
@@ -100,6 +121,13 @@ void sockets() {
     udp_socket_sendto(&a,&to,text,sizeof(text));std::this_thread::sleep_for(std::chrono::milliseconds(20));
 #ifdef _WIN32
     if(udp_socket_wait(&a,1)>0)CHECK(udp_socket_recvfrom(&a,&from,in,sizeof(in))==0);
+#else
+    int pipeFds[2]{-1,-1};CHECK(pipe(pipeFds)==0);
+    const char wakeByte=1;CHECK(write(pipeFds[1],&wakeByte,1)==1);
+    const auto wakeStart=opennow_clock_us();
+    CHECK(udp_socket_wait_wake(&a,250,&pipeFds[0])==2);
+    CHECK(opennow_clock_us()-wakeStart<100000);
+    close(pipeFds[0]);close(pipeFds[1]);
 #endif
     udp_socket_close(&a);
     CHECK(peer_init()==0);
@@ -152,7 +180,9 @@ void preferences(const std::string& root) {
     change(p,Setting::region,-1,s,regions);CHECK(p.region=="US West");
     CHECK(settingRows(p,s,regions).size()==static_cast<std::size_t>(Setting::count));
     CHECK(settingHelp(Setting::bitrate,first,s).find("13.5 GB")!=std::string::npos);
-    const auto path=root+"/settings.txt";p.height=1440;p.fps=120;p.mbps=75;p.deadzone=4;p.vibration=false;
+    const auto path=root+"/settings.txt";p.height=1440;p.fps=120;p.mbps=75;p.deadzone=4;p.vibration=false;p.allowTearing=true;
+    CHECK(!first.allowTearing);
+    { Preferences t=first;change(t,Setting::lowLatencySync,1,x,{});CHECK(t.allowTearing); }
     CHECK(savePreferences(path.c_str(),p)&&savePreferences(path.c_str(),p)&&loadPreferences(path.c_str(),x)==p);
     CHECK(loadPreferences(path.c_str(),basic).height==1080);
     std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("height=99999\nfps=-3\nmbps=junk\ncodec=9\nregion=../../x\nnonsense\n",f);std::fclose(f);

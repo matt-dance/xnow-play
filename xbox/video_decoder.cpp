@@ -38,6 +38,13 @@ AVPixelFormat chooseFormat(AVCodecContext* codec,const AVPixelFormat* offered) {
     note("no hardware format offered",0);return AV_PIX_FMT_NONE;
 }
 }
+VideoDecoder::VideoDecoder(winrt::com_ptr<ID3D11Device> device)
+    : device_(std::move(device)),
+      readyEvent_(CreateEventExW(nullptr,nullptr,0,EVENT_MODIFY_STATE|SYNCHRONIZE)) {}
+VideoDecoder::~VideoDecoder() {
+    close();
+    if(readyEvent_){CloseHandle(readyEvent_);readyEvent_=nullptr;}
+}
 bool VideoDecoder::open(const opennow::StreamSettings& settings) {
     close();av_log_set_callback(log);
     const auto* decoder=avcodec_find_decoder(settings.codec()==opennow::VideoCodec::hevc?AV_CODEC_ID_HEVC:AV_CODEC_ID_H264);
@@ -72,8 +79,18 @@ opennow::DecodeResult VideoDecoder::decode(const std::uint8_t* data,std::size_t 
 }
 void VideoDecoder::flush() {if(codec_)avcodec_flush_buffers(codec_);}
 void VideoDecoder::publish(AVFrame* frame) noexcept {
-    {std::lock_guard g(lock_);std::swap(latest_,frame);}
+    const bool hasFrame=frame!=nullptr;
+    const auto now=hasFrame?opennow_clock_us():0;
+    {std::lock_guard g(lock_);std::swap(latest_,frame);latestAtUs_=now;}
+    if(hasFrame&&readyEvent_)SetEvent(readyEvent_);
     av_frame_free(&frame); // a picture the display never got to
 }
-AVFrame* VideoDecoder::take() noexcept {std::lock_guard g(lock_);return std::exchange(latest_,nullptr);}
+VideoDecoder::ReadyFrame VideoDecoder::take() noexcept {
+    std::lock_guard g(lock_);
+    return {std::exchange(latest_,nullptr),std::exchange(latestAtUs_,0)};
+}
+bool VideoDecoder::waitForFrame(unsigned timeoutMs) const noexcept {
+    if(!readyEvent_)return false;
+    return WaitForSingleObjectEx(readyEvent_,timeoutMs,FALSE)==WAIT_OBJECT_0;
+}
 void VideoDecoder::close() {publish(nullptr);avcodec_free_context(&codec_);av_packet_free(&packet_);}

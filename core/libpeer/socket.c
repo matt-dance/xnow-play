@@ -30,6 +30,7 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port) {
   int ret;
   int reuse = 1;
   int receive_buffer = 2 * 1024 * 1024;
+  int send_buffer = 512 * 1024;
   struct sockaddr* sa;
   socklen_t sock_len;
 
@@ -93,6 +94,11 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port) {
       }
     }
 
+    if (setsockopt(udp_socket->fd, SOL_SOCKET, SO_SNDBUF,
+                   SOCKOPT(&send_buffer), sizeof(send_buffer)) < 0) {
+      LOGW("Failed to enlarge UDP send buffer: %d", socket_error());
+    }
+
     if ((ret = setsockopt(udp_socket->fd, SOL_SOCKET, SO_REUSEADDR, SOCKOPT(&reuse), sizeof(reuse))) < 0) {
       LOGW("reuse failed. ignore");
     }
@@ -126,10 +132,23 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port) {
   return 0;
 }
 
-int udp_socket_wait(UdpSocket* udp_socket, int timeout_ms) {
+int udp_socket_wait_wake(UdpSocket* udp_socket, int timeout_ms, void* wake_handle) {
+  if (!udp_socket || udp_socket->fd < 0)
+    return -1;
+  if (timeout_ms < 0)
+    timeout_ms = 0;
 #ifdef _WIN32
+  if (timeout_ms <= 0 && !wake_handle) {
+    // Immediate poll: never sleeps, so avoid WSAEventSelect + waitable timer overhead per packet.
+    fd_set readable;
+    struct timeval tv = {0, 0};
+    FD_ZERO(&readable);
+    FD_SET((SOCKET)udp_socket->fd, &readable);
+    const int ret = select(0, &readable, NULL, NULL, &tv);
+    return ret > 0 ? 1 : ret;
+  }
   // select() rounds short timeouts up to the 15.6 ms system tick, which would add that much input
-  // lag whenever no packet is due. A high resolution timer keeps the 1 ms loop.
+  // lag whenever no packet is due. A high resolution timer keeps sub-millisecond waits accurate.
   static _Thread_local HANDLE timer;
   static _Thread_local WSAEVENT ready;
   if (!ready)
@@ -138,7 +157,7 @@ int udp_socket_wait(UdpSocket* udp_socket, int timeout_ms) {
     timer = CreateWaitableTimerExW(NULL, NULL, 2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
   if (!ready || !timer) {
     fd_set readable;
-    struct timeval tv = {0, timeout_ms * 1000};
+    struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
     FD_ZERO(&readable);
     FD_SET((SOCKET)udp_socket->fd, &readable);
     return select(0, &readable, NULL, NULL, &tv);
@@ -148,19 +167,45 @@ int udp_socket_wait(UdpSocket* udp_socket, int timeout_ms) {
   if (WSAEventSelect((SOCKET)udp_socket->fd, ready, FD_READ) != 0)
     return -1;
   LARGE_INTEGER due;
-  due.QuadPart = -10000LL * timeout_ms;
+  due.QuadPart = -10000LL * (timeout_ms > 0 ? timeout_ms : 0);
   if (!SetWaitableTimerEx(timer, &due, 0, NULL, NULL, NULL, 0))
     return -1;
-  HANDLE handles[2] = {ready, timer};
-  const DWORD result = WaitForMultipleObjectsEx(2, handles, FALSE, 100, FALSE);
-  return result == WAIT_OBJECT_0 ? 1 : result == WAIT_FAILED ? -1 : 0;
+  HANDLE handles[3] = {ready, timer, (HANDLE)wake_handle};
+  const DWORD count = wake_handle ? 3 : 2;
+  const DWORD result = WaitForMultipleObjectsEx(count, handles, FALSE, 100, FALSE);
+  if (result == WAIT_OBJECT_0)
+    return 1;
+  if (wake_handle && result == WAIT_OBJECT_0 + 2)
+    return 2;
+  return result == WAIT_FAILED ? -1 : 0;
 #else
   fd_set readable;
-  struct timeval tv = {0, timeout_ms * 1000};
+  struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
   FD_ZERO(&readable);
   FD_SET(udp_socket->fd, &readable);
-  return select(udp_socket->fd + 1, &readable, NULL, NULL, &tv);
+  int max_fd = udp_socket->fd;
+  int wake_fd = -1;
+  if (wake_handle) {
+    wake_fd = *(const int*)wake_handle;
+    if (wake_fd >= 0) {
+      FD_SET(wake_fd, &readable);
+      if (wake_fd > max_fd)
+        max_fd = wake_fd;
+    }
+  }
+  const int ret = select(max_fd + 1, &readable, NULL, NULL, &tv);
+  if (ret <= 0)
+    return ret;
+  if (FD_ISSET(udp_socket->fd, &readable))
+    return 1;
+  if (wake_fd >= 0 && FD_ISSET(wake_fd, &readable))
+    return 2;
+  return 0;
 #endif
+}
+
+int udp_socket_wait(UdpSocket* udp_socket, int timeout_ms) {
+  return udp_socket_wait_wake(udp_socket, timeout_ms, NULL);
 }
 
 void udp_socket_close(UdpSocket* udp_socket) {

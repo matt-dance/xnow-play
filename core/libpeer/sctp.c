@@ -285,6 +285,10 @@ int sctp_datachannel_is_open(Sctp* sctp,uint16_t sid) {
   return stream && stream->is_open;
 }
 
+#if CONFIG_USE_USRSCTP
+static void sctp_flush_output(Sctp* sctp);
+#endif
+
 int sctp_outgoing_data(Sctp* sctp, char* buf, size_t len, SctpDataPpid ppid, uint16_t sid) {
 #if CONFIG_USE_USRSCTP
   if (!sctp || !sctp->sock || !sctp->connected || sctp->closing) {
@@ -323,6 +327,8 @@ int sctp_outgoing_data(Sctp* sctp, char* buf, size_t len, SctpDataPpid ppid, uin
   const int res = usrsctp_sendv(sctp->sock, buf, len, NULL, 0, &spa, sizeof(spa), SCTP_SENDV_SPA, 0);
   const int send_errno = errno;
   pthread_mutex_unlock(&sctp_runtime_mutex);
+  if (res >= 0)
+    sctp_flush_output(sctp);
   errno = send_errno;
   if (res < 0 && errno != EWOULDBLOCK && errno != EAGAIN)
     sctp_diag_log("sendv_failed errno=%d bytes=%zu sid=%u", errno, len, sid);
@@ -788,6 +794,26 @@ static int sctp_incoming_data_cb(struct socket* sock, union sctp_sockstore addr,
   return 1;
 }
 
+static void sctp_flush_output(Sctp* sctp) {
+  if (!sctp || !sctp->transport)
+    return;
+  for (unsigned count = 0; count < SCTP_OUTPUT_PACKETS && sctp->transport; count++) {
+    pthread_mutex_lock(&sctp_runtime_mutex);
+    SctpTransport* transport = sctp->transport;
+    if (!transport || !transport->output_count) {
+      pthread_mutex_unlock(&sctp_runtime_mutex);
+      break;
+    }
+    const SctpOutputPacket packet = transport->output[transport->output_head];
+    transport->output_head = (transport->output_head + 1) % SCTP_OUTPUT_PACKETS;
+    transport->output_count--;
+    pthread_mutex_unlock(&sctp_runtime_mutex);
+    const int written = dtls_srtp_write(sctp->dtls_srtp, packet.data, packet.len);
+    if (written != (int)packet.len)
+      sctp_diag_log("dtls_write_failed ret=%d bytes=%zu", written, packet.len);
+  }
+}
+
 static void sctp_drain(Sctp* sctp) {
   if (!sctp || !sctp->transport)
     return;
@@ -843,21 +869,7 @@ static void sctp_drain(Sctp* sctp) {
       sctp->onclose(sctp->userdata);
     return;
   }
-  for (unsigned count = 0; count < SCTP_OUTPUT_PACKETS && sctp->transport; count++) {
-    pthread_mutex_lock(&sctp_runtime_mutex);
-    SctpTransport* transport = sctp->transport;
-    if (!transport->output_count) {
-      pthread_mutex_unlock(&sctp_runtime_mutex);
-      break;
-    }
-    const SctpOutputPacket packet = transport->output[transport->output_head];
-    transport->output_head = (transport->output_head + 1) % SCTP_OUTPUT_PACKETS;
-    transport->output_count--;
-    pthread_mutex_unlock(&sctp_runtime_mutex);
-    const int written = dtls_srtp_write(sctp->dtls_srtp, packet.data, packet.len);
-    if (written != (int)packet.len)
-      sctp_diag_log("dtls_write_failed ret=%d bytes=%zu", written, packet.len);
-  }
+  sctp_flush_output(sctp);
 }
 #endif
 

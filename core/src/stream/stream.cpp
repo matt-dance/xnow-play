@@ -93,7 +93,7 @@ void Stream::release() {
  if(ws_){ws_->disconnect();delete ws_;ws_=nullptr;}
  if(runtimeReady_){peer_deinit();runtimeReady_=false;}
  media_.stop();secureErase(&session_,sizeof(session_));session_={};inputReady_=false;answerSent_=false;candidates_.clear();remoteCandidates_.clear();candidateMid_.clear();candidateMLine_=0;previousInput_={};
- handshakeReceived_=false;handshakeAt_=0;channelRequests_=0;rumble_.reset();sessionTimer_.active=false;inputSeen_=false;
+ handshakeReceived_=false;handshakeAt_=0;channelRequests_=0;rumble_.reset();sessionTimer_.active=false;inputSeen_=false;inputPackets_=0;
  heldModifiers_=0;keyHeld_=false;physicalHeld_=0;pendingInputValid_=releasingInputs_=releasingKey_=cursorWanted_=false;pendingInput_={};nextCursorCapture_=0;
 }
 void Stream::send(cJSON* root){char* value=cJSON_PrintUnformatted(root);if(value&&ws_)ws_->send_message(value);cJSON_free(value);}
@@ -230,22 +230,23 @@ void Stream::checkVideoProgress(std::uint64_t now){
  if(!recoveryRequestedAt_){media_.requireKeyframe();peer_connection_request_video_keyframe(pc_);keyframeRequested_=now;recoveryRequestedAt_=now;}
  else if(now-recoveryRequestedAt_>=4000000)fail("WebRTC video stopped decoding after a keyframe request");
 }
-void Stream::tick(std::uint64_t now){if(!active())return;if(entropyFailed)fail("Secure entropy failed");if(failed_){release();return;}if(!started_)started_=now;if(ws_)ws_->poll();
+bool Stream::tick(std::uint64_t now){if(!active())return false;if(entropyFailed)fail("Secure entropy failed");if(failed_){release();return false;}if(!started_)started_=now;if(ws_)ws_->poll();
  if(ws_&&!ws_->is_connected()){
   // After the answer, media no longer needs signaling: keep the stream and leave ending it to the media watchdogs.
   if(!answerSent_)fail(("Signaling: "+ws_->get_last_error()).c_str());
   else{opennow_media_note(("SIGNALING lost after answer: "+ws_->get_last_error()).c_str());delete ws_;ws_=nullptr;}
  }
- if(failed_){release();return;}
+ if(failed_){release();return false;}
  sendCandidates();
-for(unsigned i=0;i<64;++i)if(!peer_connection_loop(pc_)||failed_)break;
- if(failed_){release();return;}
+ bool processed=false;
+ for(unsigned i=0;i<128;++i){if(!peer_connection_loop(pc_))break;processed=true;if(failed_)break;}
+ if(failed_){release();return false;}
  if(now>=nextChannelAttempt_&&peer_connection_get_state(pc_)==PEER_CONNECTION_COMPLETED){openChannels();nextChannelAttempt_=now+1000000;}
  updateInputReady();
- if(failed_){release();return;}
+ if(failed_){release();return false;}
  recoverVideoLoss();
  checkVideoProgress(now);
- if(failed_){release();return;}
+ if(failed_){release();return false;}
  capture_.poll(OPENNOW_STORAGE_ROOT,settings_.codec()==VideoCodec::hevc,now);
  if(cursorWanted_&&inputReady_&&peer_connection_datachannel_is_open(pc_,6)&&now>=nextCursorCapture_){
   char cursor[]={8,3,1,0,1};
@@ -283,17 +284,26 @@ if(!answerSent_)peerInfo();
  }
  if(!media_.frames&&now-started_>45000000){const auto last=std::string("Video timeout: ")+status_;fail(last.c_str());}
  if(failed_)release();
+ return processed;
+}
+void Stream::wait(int timeoutMs,void* wakeHandle){
+ if(!pc_||failed_)return;
+ peer_connection_wait(pc_,timeoutMs,wakeHandle);
 }
 void Stream::input(const GamepadState& state,std::uint64_t now){if(!inputReady_||!pc_||failed_)return;
  const auto neutral=state.neutral();
  const bool immediate=!inputSeen_||state.buttons!=previousInput_.buttons||state.triggers!=previousInput_.triggers||
   state.connected!=previousInput_.connected||(neutral&~previousInput_.neutral())!=0;
- if(!immediate&&now-lastInput_<16000)return;
- const bool changed=inputSeen_&&(state.buttons!=previousInput_.buttons||state.triggers!=previousInput_.triggers||state.connected!=previousInput_.connected||state.lx!=previousInput_.lx||state.ly!=previousInput_.ly||state.rx!=previousInput_.rx||state.ry!=previousInput_.ry);
+ const bool sticksChanged=inputSeen_&&(state.lx!=previousInput_.lx||state.ly!=previousInput_.ly||state.rx!=previousInput_.rx||state.ry!=previousInput_.ry);
+ // Buttons/triggers/neutral-return go immediately (0 us). Active stick motion runs up to 250 Hz (4 ms); steady-state keepalives stay at 62.5 Hz (16 ms).
+ const std::uint64_t interval=sticksChanged?4000:16000;
+ if(!immediate&&now-lastInput_<interval)return;
+ const bool changed=immediate||sticksChanged;
  const bool meaningful=changed||state.buttons||state.triggers||neutral!=3;
  if(!sendInput(wire::gamepad(state,protocol_,inputTime(now)),true,meaningful))return;
  previousInput_=state;inputSeen_=true;
  lastInput_=now;
+ ++inputPackets_;
 }
 bool Stream::sendInput(const wire::Bytes& bytes,bool partial,bool meaningful){
  if(!pc_||!inputReady_||failed_||peer_connection_datachannel_send_binary_sid(pc_,reinterpret_cast<char*>(const_cast<std::uint8_t*>(bytes.data())),bytes.size(),partial?partialInputSid:inputSid)<0)return false;

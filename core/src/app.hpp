@@ -17,17 +17,23 @@
 #include <vector>
 namespace opennow {
 enum class Screen { starting, signIn, loading, library, launching, streaming, error };
-struct LibraryItem { std::string title,store,art; bool operator==(const LibraryItem&) const=default; };
+enum class CatalogMode { library, browse, search };
+struct LibraryItem { std::string title,store,art,hero; bool owned=false; bool operator==(const LibraryItem&) const=default; };
 struct Snapshot {
     Screen screen=Screen::starting;
     std::string message;                 // one line for the user
     std::string code,url,qrUrl;          // signIn
     unsigned expiresIn=0;
-    std::vector<LibraryItem> games;      // library
+    CatalogMode catalogMode=CatalogMode::library;
+    std::string searchQuery;
+    bool catalogLoading=false;
+    std::vector<LibraryItem> games;      // library / browse / search
     unsigned page=0;bool hasNext=false;
     std::string title;                   // launching, streaming
     int queuePosition=-1;
     std::string stats;                   // streaming
+    int rttMs=-1;                        // streaming
+    unsigned queueUs=0,decodeUs=0,renderUs=0;
     int streamHeight=0,streamFps=0;      // what NVIDIA accepted
     bool inputReady=false,signedIn=false,canSignOut=false;
     Preferences preferences;Limits limits;    // the plan inside limits is empty until NVIDIA reports it
@@ -52,6 +58,9 @@ public:
     void signOut();
     void launch(unsigned index);
     void page(int direction);
+    void setCatalogMode(CatalogMode);
+    void search(const std::string& query);
+    void refresh();
     void setPreferences(const Preferences&); // saved at once; picture settings apply to the next game
     void measureRegions();               // refreshes the data centers and their delay, up to 12 seconds
     void back();                         // leave the queue, the stream or an error

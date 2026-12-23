@@ -20,13 +20,18 @@ public:
  explicit Stream(Media& m):media_(m){}
  ~Stream(){stop();}
  bool start(const Session&,const char* device);
- void tick(std::uint64_t now);
+ // Returns true when at least one network packet was processed.
+ bool tick(std::uint64_t now);
+ // Waits up to timeoutMs for a UDP datagram or wakeHandle signal when idle.
+ void wait(int timeoutMs,void* wakeHandle);
  void input(const GamepadState&,std::uint64_t now);
  void events(InputQueue&,std::uint64_t now);
  void stop();
  bool active() const {return pc_||ws_||runtimeReady_;}
  bool failed() const {return failed_;}
  bool inputReady() const {return inputReady_&&pc_;}
+ int rttMs() const {return pc_?peer_connection_get_rtt_ms(pc_):-1;}
+ unsigned inputPackets() const {return inputPackets_;}
  const char* status() const {return status_;}
  const SessionTimer& sessionTimer() const {return sessionTimer_;}
  const ServerTermination& serverTermination() const {return serverTermination_;}
@@ -61,6 +66,7 @@ private:
  std::optional<Rumble> rumble_;
  GamepadState previousInput_;
  bool inputSeen_=false;
+ unsigned inputPackets_=0;
  unsigned lastVideoLoss_=0;
  std::uint64_t keyframeRequested_=0;
  webrtc::QosFeedback qos_;

@@ -1352,6 +1352,12 @@ int peer_connection_get_rtt_ms(PeerConnection* pc) {
   return ice_rtt_ms >= 0 ? ice_rtt_ms : sctp_get_rtt_ms(&pc->sctp);
 }
 
+int peer_connection_wait(PeerConnection* pc, int timeout_ms, void* wake_handle) {
+  if (!pc)
+    return -1;
+  return agent_wait(&pc->agent, timeout_ms, wake_handle);
+}
+
 int peer_connection_get_video_rtp_stats(PeerConnection* pc, PeerVideoRtpStats* stats) {
   if (pc == NULL || stats == NULL)
     return -1;

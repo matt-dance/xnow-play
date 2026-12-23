@@ -94,6 +94,8 @@ int agent_recv(Agent* agent, uint8_t* buf, int len);
 
 int agent_recv_nonblocking(Agent* agent, uint8_t* buf, int len);
 
+int agent_wait(Agent* agent, int timeout_ms, void* wake_handle);
+
 void agent_set_remote_description(Agent* agent, char* description);
 
 int agent_select_candidate_pair(Agent* agent);

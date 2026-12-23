@@ -232,6 +232,9 @@ int peer_connection_get_ice_candidate_pair_stats(PeerConnection* pc,
 
 int peer_connection_get_rtt_ms(PeerConnection* pc);
 
+// Wait up to timeout_ms for a UDP packet (1) or wake_handle signal (2), 0 on timeout.
+int peer_connection_wait(PeerConnection* pc, int timeout_ms, void* wake_handle);
+
 int peer_connection_set_audio_payload_types(PeerConnection* pc, int opus, int red);
 
 #ifdef __cplusplus

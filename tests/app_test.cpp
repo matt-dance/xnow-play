@@ -44,7 +44,7 @@ struct Server {
         if(url.ends_with("/client_token")||url.ends_with("/serverInfo")||url.ends_with("/nettestsession"))return json("{}");
         if(url.ends_with("/serviceUrls"))return json(R"({"gfnServiceInfo":{"gfnServiceEndpoints":[{"idpId":"PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg","streamingServiceUrl":"https://test.geforcenow.com/"}]}})");
         if(url.ends_with("/graphql"))return json(std::string(R"({"data":{"apps":{"items":[{"title":")")+(self.secondUser?"Beta":"Alpha")+
-            R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg"},"variants":[{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
+            R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
         if(url.find("/subscriptions?")!=url.npos)return json(self.secondUser?R"({"membershipTier":"FREE"})":R"({"membershipTier":"ULTIMATE"})");
         if(std::string_view(method)=="DELETE") {
             CHECK(url.ends_with("/leftover")); // never delete an expired queue or another user's session
@@ -93,6 +93,16 @@ int main() {
     CHECK(server.deletes==2&&!std::filesystem::exists(path));
     CHECK(first.games.size()==1&&first.games[0].title=="Alpha"&&std::string_view(first.limits.plan.tier)=="ULTIMATE");
     CHECK(first.games[0].art=="https://img.nvidiagrid.net/apps/test.jpg");
+    CHECK(first.games[0].hero=="https://img.nvidiagrid.net/apps/hero.jpg"&&first.games[0].owned);
+    // Console Mode catalog switching: All Games browse -> Search -> back to My Games.
+    app.setCatalogMode(CatalogMode::browse);
+    auto browsed=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::browse&&!v.catalogLoading&&!v.games.empty();});
+    CHECK(browsed.games[0].title=="Alpha");
+    app.search("Alpha");
+    auto searched=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::search&&v.searchQuery=="Alpha"&&!v.catalogLoading&&!v.games.empty();});
+    CHECK(searched.games[0].title=="Alpha");
+    app.setCatalogMode(CatalogMode::library);
+    waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.games.empty();});
     auto queue=[&](const char* id){
         app.launch(0);
         waitFor(app,[](const Snapshot& v){return v.queuePosition==4;});

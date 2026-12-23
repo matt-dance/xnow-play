@@ -14,6 +14,7 @@ struct GamepadState {
     std::int16_t lx=0, ly=0, rx=0, ry=0; // up and right are positive
     bool connected=false;
     std::uint8_t neutral() const noexcept {return (lx==0&&ly==0?1:0)|(rx==0&&ry==0?2:0);}
+    bool operator==(const GamepadState&) const noexcept=default;
 };
 // x and y in [-1, 1], up positive. Radial dead zone, rescaled so motion starts from zero.
 inline std::pair<std::int16_t,std::int16_t> stick(double x,double y,int deadzonePercent) noexcept {

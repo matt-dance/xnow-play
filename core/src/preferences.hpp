@@ -17,14 +17,14 @@ struct Preferences {
     CodecChoice codec=CodecChoice::automatic;
     std::string region;                       // empty: NVIDIA chooses
     int deadzone=8;                           // percent
-    bool vibration=true,stats=true;
+    bool vibration=true,stats=true,allowTearing=false;
     bool operator==(const Preferences&) const=default;
 };
 struct Region { std::string name; unsigned latencyMs=0; bool operator==(const Region&) const=default; };
 // Everything a choice depends on.
 struct Limits { Device device; Subscription plan; };
 enum class Preset { compatible, balanced, best, custom };
-enum class Setting { preset, resolution, frameRate, bitrate, codec, region, deadzone, vibration, stats, count };
+enum class Setting { preset, resolution, frameRate, bitrate, codec, region, deadzone, vibration, stats, lowLatencySync, count };
 
 int widthFor(int height) noexcept;
 bool usesHevc(const Preferences&) noexcept;

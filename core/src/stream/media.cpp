@@ -11,7 +11,7 @@ bool Media::start(const StreamSettings& settings,unsigned channels) noexcept try
     stop();
     if(validateSettings(settings)!=SettingsError::none||channels!=2)return false;
     settings_=settings;recovery_.reset();
-    for(auto* n:{&frames,&presented,&videoBytes,&idrFrames,&queueDrops,&corruptFrames,&recoveryResets,&decodeUs})*n=0;
+    for(auto* n:{&frames,&presented,&videoBytes,&idrFrames,&queueDrops,&corruptFrames,&recoveryResets,&queueUs,&decodeUs,&renderUs})*n=0;
     decodedWidth=decodedHeight=decodeError=0;actualHdr=false;
     if(!compressed_.open(queueUnits,unitLimit,unitPadding)||!audioReceiver_.open(channels)){stop();return false;}
     videoOpen_=true;
@@ -56,6 +56,7 @@ bool Media::video(const std::uint8_t* data,std::size_t size) noexcept {
     return queued;
 }
 void Media::decodeLoop() noexcept {
+    opennow_raise_thread_priority(1);
     std::uint64_t decoderEpoch=UINT64_MAX;const bool hevc=settings_.codec()==VideoCodec::hevc;
     for(;;) {
         video::CompressedQueue::Unit unit;std::uint64_t epoch;
@@ -69,6 +70,7 @@ void Media::decodeLoop() noexcept {
         if(epoch!=decoderEpoch){videoSink_.flush();decoderEpoch=epoch;}
         if(video::Recovery::hasIdr(unit.data,unit.size,hevc))++idrFrames;
         const auto began=opennow_clock_us();
+        if(began>=unit.received)queueUs=static_cast<unsigned>(began-unit.received);
         const auto result=videoSink_.decode(unit.data,unit.size);
         decodeUs=static_cast<unsigned>(opennow_clock_us()-began);
         if(!result.ok) {
