@@ -60,7 +60,11 @@ const opennow::Region* dataCenter(const Snapshot& v) {
     }
     return best;
 }
-std::string picture(const opennow::Preferences& p) {return number(p.height)+"p at "+number(p.fps)+" FPS";}
+std::string picture(const opennow::Preferences& p) {return (p.height==2160?"4K":number(p.height)+"p")+" at "+number(p.fps)+" FPS";}
+std::string output(const opennow::Device& d) {
+    if(!d.outputHeight||!d.outputHz)return "Not reported";
+    return number(d.outputWidth)+" x "+number(d.outputHeight)+" at "+number(d.outputHz)+" Hz";
+}
 // Some messages come as phrases; on these screens they stand on their own.
 std::string sentence(std::string text) {if(!text.empty()&&std::isalnum(static_cast<unsigned char>(text.back())))text+='.';return text;}
 std::string firstLetter(const std::string& title) {return title.empty()||static_cast<unsigned char>(title[0])>=0x80?"":title.substr(0,1);}
@@ -501,7 +505,8 @@ void Interface::settings(const Snapshot& v,unsigned selected) {
     };
     const auto& plan=v.limits.plan;const auto& device=v.limits.device;
     fact("Console",opennow::consoleName(device.console));
-    fact("TV",device.display120?"Supports 120 Hz":"60 Hz only");
+    fact("HDMI output",output(device));
+    fact("120 Hz modes",device.display4k120?"Up to 4K":device.display120?"Below 4K":"Not reported by Xbox");
     fact("Membership",opennow::planName(plan));
     if(plan.loaded)fact("Play time",plan.unlimited?"Unlimited":plan.remainingMinutes>=0?number(plan.remainingMinutes/60)+" h "+number(plan.remainingMinutes%60)+" min left":"");
     const auto* region=dataCenter(v);
@@ -616,6 +621,9 @@ void Interface::quickMenu(const Snapshot& v,const UiState& ui) {
             }
         }
         if(static_cast<QuickRow>(ui.quickRow)==QuickRow::sync)text(opennow::settingHelp(opennow::Setting::sync,v.preferences,v.limits),{x+42,y+664,inner,150},note_,muted);
+        const auto stream=std::to_string(v.streamHeight)+"p at "+std::to_string(v.streamFps)+" FPS";
+        if(v.streamHeight)text("Stream    "+stream,{x+42,y+816,inner,40},small_,ink);
+        text("HDMI       "+output(v.limits.device),{x+42,y+858,inner,40},small_,muted);
         hints({{{Glyph::a},"Select"},{{Glyph::b},"Back to the game"}},x+40,y+h-50);
     }
     close();

@@ -8,14 +8,16 @@
 #include <iterator>
 namespace opennow {
 namespace {
-constexpr int heights[]={720,1080,1440},rates[]={30,60,120};
+constexpr int heights[]={720,1080,1440,2160},rates[]={30,60,120};
 constexpr int minMbps=5,maxMbps=100,stepMbps=5;
 template<std::size_t N> bool listed(const int (&values)[N],int v){return std::find(std::begin(values),std::end(values),v)!=std::end(values);}
 int suggestedMbps(int height,int fps) {
+    if(height==2160)return fps>60?100:75;
     const int base=height>=1440?45:height>=1080?30:15;return fps>60?base*5/3/stepMbps*stepMbps:base;
 }
 bool pictureAllowed(int height,int fps,const Limits& limits) {
-    return (fps<=60||limits.device.display120)&&subscriptionAllows(limits.plan,widthFor(height),height,fps);
+    // A stream and its HDMI output can run at different rates. Only presets depend on HDMI.
+    return subscriptionAllows(limits.plan,widthFor(height),height,fps);
 }
 // Largest allowed picture at or below the wanted one: resolution is kept over frame rate.
 void fit(Preferences& p,const Limits& limits) {
@@ -33,7 +35,6 @@ const char* unavailable(const Preferences& p,const Limits& limits) noexcept {
     if(!listed(heights,p.height)||!listed(rates,p.fps)||p.mbps<minMbps||p.mbps>maxMbps)return "Unsupported value";
     // Microsoft documents H.264 decoding on Xbox up to 1080p60, HEVC well past 1440p120's pixel rate.
     if(p.codec==CodecChoice::h264&&(p.height>1080||p.fps>60))return "H.264 on Xbox is limited to 1080p at 60 FPS";
-    if(p.fps>60&&!limits.device.display120)return "This display has no 120 Hz mode";
     if(!subscriptionAllows(limits.plan,widthFor(p.height),p.height,p.fps))return "Your GeForce NOW plan does not include this";
     return nullptr;
 }
@@ -53,9 +54,13 @@ Preferences presetFor(Preset preset,const Limits& limits,const Preferences& keep
     case Preset::compatible:p.height=1080;p.fps=60;break;
     // Series S aims games at 1440p with less GPU to spare, so it trades frame rate for sharpness first.
     case Preset::balanced:p.height=limits.device.console==Console::seriesX?1440:1080;p.fps=limits.device.console==Console::seriesX?60:120;break;
-    case Preset::best:p.height=1440;p.fps=limits.device.console==Console::seriesS?60:120;break;
+    case Preset::best:
+        p.height=limits.device.console==Console::seriesX&&limits.device.display4k&&pictureAllowed(2160,60,limits)?2160:1440;
+        p.fps=limits.device.console==Console::seriesS||(p.height==2160&&!limits.device.display4k120)?60:120;
+        break;
     case Preset::custom:return keep;
     }
+    if(!limits.device.display120)p.fps=std::min(p.fps,60);
     fit(p,limits);p.mbps=suggestedMbps(p.height,p.fps);return p;
 }
 Preset currentPreset(const Preferences& p,const Limits& limits) {
@@ -88,9 +93,11 @@ void change(Preferences& p,Setting setting,int direction,const Limits& limits,co
         freeCodec();p.mbps=suggestedMbps(p.height,p.fps);break;
     }
     case Setting::frameRate: {
-        const int fps=next(rates,p.fps,[&](int f){return pictureAllowed(p.height,f,limits)||pictureAllowed(720,f,limits);});
+        const int fps=next(rates,p.fps,[&](int f){return pictureAllowed(720,f,limits);});
         if(fps==p.fps)break;
-        p.fps=fps;while(!pictureAllowed(p.height,p.fps,limits)&&p.height>720)p.height=p.height>1080?1080:720;
+        p.fps=fps;
+        for(auto h=std::rbegin(heights);h!=std::rend(heights);++h)
+            if(*h<=p.height&&pictureAllowed(*h,fps,limits)){p.height=*h;break;}
         freeCodec();p.mbps=suggestedMbps(p.height,p.fps);break;
     }
     case Setting::bitrate:p.mbps=std::clamp(p.mbps+step*stepMbps,minMbps,maxMbps);break;
@@ -118,6 +125,7 @@ void change(Preferences& p,Setting setting,int direction,const Limits& limits,co
 StreamSettings streamSettings(const Preferences& p) noexcept {
     StreamSettings s;s.width=widthFor(p.height);s.height=p.height;s.fps=p.fps;s.bitrate_kbps=p.mbps*1000;
     s.mode=usesHevc(p)?VideoMode::hevcMain10SdrHardware:VideoMode::h264Hardware;
+    s.engine=p.height==2160?StreamEngine::classic:StreamEngine::webrtc;
     s.quality=QualityMode::original;s.network=NetworkPolicy::fixed;return s;
 }
 const char* consoleName(Console c) noexcept {return c==Console::seriesS?"Xbox Series S":c==Console::seriesX?"Xbox Series X":"This device";}
@@ -143,11 +151,12 @@ std::vector<SettingRow> settingRows(const Preferences& p,const Limits& limits,co
 std::string settingHelp(Setting setting,const Preferences& p,const Limits& limits) {
     switch(setting) {
     case Setting::preset:return std::string("Starting points for ")+consoleName(limits.device.console)+". Changing anything below makes it Custom.";
-    case Setting::resolution:return "How sharp the stream is. 1440p is the most this app can request. Your Xbox scales it to fit the TV.";
+    case Setting::resolution:return "4K uses experimental native NVST streaming (HEVC, SDR). Select 1440p or below for WebRTC. Your Xbox scales the picture to its HDMI output.";
     case Setting::frameRate:
-        if(!limits.device.display120)return "120 FPS needs a 120 Hz TV mode, and your Xbox does not report one for this TV.";
         if(!subscriptionAllows(limits.plan,1280,720,120))return "Your plan does not include 120 FPS.";
-        return "Higher is smoother and responds faster. 120 FPS switches the TV to 120 Hz while you play.";
+        if(!limits.device.display120)return "You can request 120 FPS, but Xbox has not reported a 120 Hz mode. A 60 Hz output can show at most 60 frames per second.";
+        if(p.height==2160&&!limits.device.display4k120)return "Xbox has not reported 4K at 120 Hz. You can still request 120 FPS. HDMI output may stay at 60 Hz.";
+        return "120 FPS asks Xbox for a 120 Hz output. The actual frame rate depends on the game and connection.";
     case Setting::bitrate: {
         const int tenths=(p.mbps*45+5)/10; // 1 Mb/s is 0.45 GB per hour
         return "The most the stream may use: up to "+std::to_string(tenths/10)+"."+std::to_string(tenths%10)+" GB per hour. Lower it if the picture breaks up.";

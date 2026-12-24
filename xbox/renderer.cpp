@@ -93,6 +93,17 @@ void Renderer::attach(IUnknown* window,unsigned width,unsigned height) {
     char note[96];std::snprintf(note,sizeof(note),"DXGI swapchain buffers=%u waitable=%d tearing=%d",
         desc.BufferCount,frameWaitable_?1:0,tearingSupported_?1:0);
     opennow_media_note(note);
+    bindTargets();
+}
+void Renderer::resize(unsigned width,unsigned height) {
+    if(target_&&canvas_&&width_==width&&height_==height)return;
+    DXGI_SWAP_CHAIN_DESC1 desc{};check_hresult(swapChain_->GetDesc1(&desc));
+    d2d_->SetTarget(nullptr);context_->OMSetRenderTargets(0,nullptr,nullptr);
+    target_=nullptr;canvas_=nullptr;
+    check_hresult(swapChain_->ResizeBuffers(0,width,height,DXGI_FORMAT_UNKNOWN,desc.Flags));
+    bindTargets();width_=static_cast<float>(width);height_=static_cast<float>(height);
+}
+void Renderer::bindTargets() {
     com_ptr<ID3D11Texture2D> back;check_hresult(swapChain_->GetBuffer(0,__uuidof(ID3D11Texture2D),back.put_void()));
     check_hresult(device_->CreateRenderTargetView(back.get(),nullptr,target_.put()));
     const D2D1_BITMAP_PROPERTIES1 properties{{DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE},96,96,

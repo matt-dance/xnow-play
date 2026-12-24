@@ -9,7 +9,13 @@
 #include <vector>
 namespace opennow {
 enum class Console { seriesS, seriesX, other };
-struct Device { Console console=Console::other; bool display120=true,vrr=true; }; // vrr: frames can be shown without waiting for the TV
+struct Device {
+    Console console=Console::other;
+    bool display120=true,vrr=true; // advertised HDMI modes and support for presenting without waiting
+    bool display4k=false,display4k120=false;
+    unsigned outputWidth=0,outputHeight=0,outputHz=0;
+    bool operator==(const Device&) const=default;
+};
 // automatic: H.264 up to 1080p60, HEVC above it.
 enum class CodecChoice { automatic, h264, hevc };
 // Display presentation sync mode while streaming.

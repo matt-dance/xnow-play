@@ -22,6 +22,7 @@ public:
     Renderer();
     ~Renderer();
     void attach(IUnknown* coreWindow,unsigned width,unsigned height);
+    void resize(unsigned width,unsigned height);
     const winrt::com_ptr<ID3D11Device>& device() const noexcept {return device_;}
     bool tearingSupported() const noexcept {return tearingSupported_;}
     // Shows the newest video picture, the interface or both. Says whether the video picture was a new one.
@@ -33,6 +34,7 @@ public:
     bool deviceLost() const noexcept {return device_->GetDeviceRemovedReason()!=S_OK;}
 private:
     DrawResult drawVideo(VideoDecoder&,bool& fullViewport);
+    void bindTargets();
     void clearSrvCache() noexcept;
     void updateArt(const opennow::Snapshot&,const UiState&);
     winrt::com_ptr<ID3D11Device> device_;winrt::com_ptr<ID3D11DeviceContext> context_;

@@ -17,6 +17,9 @@ add_library(core STATIC
     ${PEER_SOURCES}
     core/src/vendor/cJSON.c core/src/vendor/qrcodegen.c
     core/src/app.cpp core/src/cloud.cpp core/src/gfn.cpp core/src/http.cpp core/src/platform.cpp core/src/preferences.cpp
+    core/src/classic_audio.cpp core/src/classic_control.cpp core/src/classic_dtls.cpp core/src/classic_input.cpp
+    core/src/classic_media.cpp core/src/classic_probe.cpp core/src/classic_rtsp.cpp core/src/classic_sctp.cpp
+    core/src/classic_stream.cpp core/src/native_transport.cpp
     core/src/random.cpp core/src/secure_store.cpp
     core/src/stream/audio_receiver.cpp core/src/stream/media.cpp core/src/stream/nvst_sdp.cpp
     core/src/stream/sdp.cpp core/src/stream/stream.cpp core/src/stream/WebSocketClient.cpp)
@@ -49,6 +52,14 @@ else()
     add_executable(xnow-cli cli/main.cpp)
     target_link_libraries(xnow-cli PRIVATE core)
     enable_testing()
+    foreach(part audio control input media probe rtsp sctp stream)
+        add_executable(classic-${part}-test tests/classic_${part}_test.cpp)
+        target_link_libraries(classic-${part}-test PRIVATE core)
+        # Upstream checks use assert, including in test setup.
+        target_compile_options(classic-${part}-test PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+        add_test(NAME classic-${part} COMMAND classic-${part}-test)
+        set_tests_properties(classic-${part} PROPERTIES TIMEOUT 30)
+    endforeach()
     add_executable(app-test tests/app_test.cpp xbox/navigation.cpp)
     target_link_libraries(app-test PRIVATE core)
     add_test(NAME app COMMAND app-test)

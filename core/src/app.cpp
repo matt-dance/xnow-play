@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.hpp"
 #include "http.hpp"
+#include "native_transport.hpp"
 #include "platform.h"
 #include "random.hpp"
 #include "secure_store.hpp"
@@ -116,7 +117,7 @@ struct App::Worker {
     std::string failure,catalogError;int shownFps=-1;double receivedMbps=-1;bool libraryLoaded=false,browseLoaded=false,cleanupPending=false;
     CatalogMode catalogMode=CatalogMode::library;
     std::string searchQuery;
-    std::string recordedId,recordedControl;
+    std::string recordedId,recordedControl;bool nativeSeat=false;
     std::uint64_t nextStats=0,nextCleanup=0;unsigned lastFrames=0,lastBytes=0,lastShown=0,lastInputs=0;std::string stats;
 
     void post(Kind kind,int value=0,std::string text={}) {
@@ -189,18 +190,19 @@ struct App::Worker {
         const auto& s=cloud.session();if(!*s.id)return false;
         SessionRecord r;std::snprintf(r.id,sizeof(r.id),"%s",s.id);std::snprintf(r.control,sizeof(r.control),"%s",cloud.controlBase());
         std::snprintf(r.owner,sizeof(r.owner),"%s",login.userId());
+        if(nativeSeat)std::memcpy(r.magic,"ONSESS3",8);
         if(!secureStore::write(opennow_storage_file("session.bin"),&r,sizeof(r)))return false;
         recordedId=r.id;recordedControl=r.control;
         return true;
     }
     void forgetRecord() {
         if(!secureStore::remove(opennow_storage_file("session.bin")))opennow_media_note("SESSION could not remove record");
-        recordedId.clear();recordedControl.clear();cleanupPending=false;
+        recordedId.clear();recordedControl.clear();cleanupPending=nativeSeat=false;
     }
     // Ends the session this app owns. False keeps the record, and the worker retries.
     bool endSession() {
         http.cancelled=false;const bool had=*cloud.session().id;
-        if(had&&!cloud.stop(login.cloudToken(),device)) {
+        if(had&&!cloud.stop(login.cloudToken(),device,nativeSeat&&!services_.request?Http::requestNative:nullptr)) {
             opennow_media_note("SESSION end failed; will retry");cleanupPending=true;nextCleanup=clockUs()+10000000;return false;
         }
         if(had){forgetRecord();opennow_media_note("SESSION ended");}
@@ -234,11 +236,13 @@ struct App::Worker {
         if(!secureStore::read(opennow_storage_file("session.bin"),bytes,sizeof(r)))return;
         // Build 8 has the same prefix, without an owner field.
         const bool legacy=bytes.size()==offsetof(SessionRecord,owner)&&!std::memcmp(bytes.data(),"ONSESS1",8);
-        if(!legacy&&(bytes.size()!=sizeof(r)||std::memcmp(bytes.data(),"ONSESS2",8))){forgetRecord();return;}
+        const bool native=bytes.size()==sizeof(r)&&!std::memcmp(bytes.data(),"ONSESS3",8);
+        if(!native&&!legacy&&(bytes.size()!=sizeof(r)||std::memcmp(bytes.data(),"ONSESS2",8))){forgetRecord();return;}
         std::memcpy(&r,bytes.data(),bytes.size());
         if(!legacy&&(!std::memchr(r.owner,0,sizeof(r.owner))||std::strcmp(r.owner,login.userId())))return;
         if(!std::memchr(r.id,0,sizeof(r.id))||!std::memchr(r.control,0,sizeof(r.control))||
            !cloud.adoptSession(r.id,r.control)){secureStore::remove(opennow_storage_file("session.bin"));return;}
+        nativeSeat=native;
         opennow_media_note("SESSION ending one left by an earlier run");
         show(Screen::loading,"Ending the game left running last time...");
         endSession();
@@ -246,13 +250,127 @@ struct App::Worker {
     void resetAccount() {
         // A rejected refresh can sign us out without a signOut command. Keep any saved
         // session for its owner to clean up after re-authenticating.
-        stream.stop();cloud.reset();http.clearCloudOrigins();
+        nativeSeat=false;stream.stop();cloud.reset();http.clearCloudOrigins();
         libraryLoaded=browseLoaded=cleanupPending=false;
         catalogMode=CatalogMode::library;searchQuery.clear();
         recordedId.clear();recordedControl.clear();
         limits.plan={};planDue=0;failure.clear();catalogError.clear();stats.clear();shownFps=-1;receivedMbps=-1;
         std::lock_guard g(lock);
         pad={};rumble.reset();view={};gamesShown=noGames;view.limits=limits;view.preferences=wanted;
+    }
+    // NVST pumps both sockets synchronously on this worker. The UI keeps ownership of
+    // input and the displayed preferences. Service the same cancellation and refresh
+    // paths while waiting for a rig, during the RTSP handshake and during playback.
+    bool nativeCancelled() {
+        std::lock_guard g(lock);
+        return quit||std::any_of(commands.begin(),commands.end(),[](const Command& c){
+            return c.kind==Kind::back||c.kind==Kind::signOut;
+        });
+    }
+    void launchNative(Game game,const StreamSettings& settings) {
+        classic::ProbeTarget target;const char* why=nullptr;
+        if(!classic::targetFor(settings,target,why)){failure=why;return;}
+        target.persistGameSettings=settings.persist_game_settings&&game.supportsPersistence;
+        char origin[512]{};
+        if(!cloud.allocationOrigin(login.cloudToken(),device,origin,sizeof(origin))){failure=cloud.allocationError();return;}
+        if(nativeCancelled())return;
+        classic::Environment env;
+        NativeTransport transport(media,settings);
+        transport.attach(env);
+        // The upstream debug callback includes network addresses. Log only selected metrics here.
+        env.request=services_.request?services_.request:Http::requestNative;
+        env.context=context(http);env.trust=services_.request?nullptr:Http::allowCloudEndpoint;
+        env.cancelContext=env.sleepContext=env.progressContext=env.seatContext=this;
+        env.cancelled=[](void* p){return static_cast<Worker*>(p)->nativeCancelled();};
+        env.sleep=[](void* p,unsigned ms){
+            auto& w=*static_cast<Worker*>(p);
+            std::unique_lock g(w.lock);
+            w.wakeCv.wait_for(g,std::chrono::milliseconds(ms),[&]{return w.quit||std::any_of(w.commands.begin(),w.commands.end(),isTransition);});
+        };
+        env.record=[](void* p,const char* id,const char* base) {
+            auto& w=*static_cast<Worker*>(p);
+            if(!w.cloud.adoptSession(id,base))return false;
+            w.nativeSeat=true;
+            return w.record();
+        };
+        env.release=[](void* p) {
+            auto& w=*static_cast<Worker*>(p);
+            w.show(Screen::ending,"Returning to your games...");
+            return w.nativeSeat&&w.endSession();
+        };
+        env.stage=[](void* p,const classic::SeatProgress& stage) {
+            auto& w=*static_cast<Worker*>(p);std::lock_guard g(w.lock);
+            if(w.view.screen!=Screen::launching)return;
+            w.view.queuePosition=stage.queuePosition;
+            w.view.message=stage.stage==classic::Stage::connecting?"Connecting to the native stream...":"Preparing your game...";
+        };
+        struct Play {
+            Worker& w;NativeTransport& transport;
+            GamepadState last{};std::uint64_t sent=0,refresh=0;
+            bool seen=false,streaming=false;unsigned inputs=0;
+        } play{*this,transport};
+        auto& hooks=env.session;hooks.context=&play;
+        hooks.stopRequested=[](void* p){
+            auto& a=*static_cast<Play*>(p);auto& w=a.w;
+            if(w.nativeCancelled())return true;
+            const auto now=w.clockUs();
+            if(now>=a.refresh){
+                a.refresh=now+1000000;
+                w.login.tickAsync(now/1000000,w.request(),w.context(w.refreshHttp));
+                if(w.login.view().state!=State::authenticated)return true;
+            }
+            if(!a.streaming&&a.transport.started()&&w.media.frames) {
+                const auto& s=a.transport.accepted();
+                std::lock_guard g(w.lock);
+                if(w.view.screen!=Screen::launching)return true;
+                w.view.screen=Screen::streaming;w.view.streamHeight=s.height;w.view.streamFps=s.fps;
+                w.view.games.clear();w.gamesShown=noGames;w.view.shownFps=-1;w.view.receivedMbps=-1;
+                a.streaming=true;
+                char line[96];std::snprintf(line,sizeof(line),"STREAM accepted %dx%d@%d NVST",s.width,s.height,s.fps);
+                opennow_media_note(line);
+            }
+            return false;
+        };
+        hooks.inputReady=[](void* p,bool ready){
+            auto& w=static_cast<Play*>(p)->w;std::lock_guard g(w.lock);w.view.inputReady=ready;
+        };
+        hooks.collectInput=[](void* p,std::uint64_t stamp,bool final,std::vector<wire::Bytes>& packets){
+            auto& a=*static_cast<Play*>(p);GamepadState pad;
+            if(!final){std::lock_guard g(a.w.lock);pad=a.w.pad;}
+            const bool immediate=final||!a.seen||pad.buttons!=a.last.buttons||pad.triggers!=a.last.triggers||
+                pad.connected!=a.last.connected||(pad.neutral()&~a.last.neutral());
+            if(!immediate&&stamp-a.sent<(pad==a.last?16000u:4000u))return;
+            packets.push_back(wire::gamepad(pad,3,stamp));
+            a.last=pad;a.sent=stamp;a.seen=true;++a.inputs;
+        };
+        hooks.control=[](void* p,const std::uint8_t* data,std::size_t n){
+            if(auto r=wire::decodeRumble(data,n)[0]){
+                auto& w=static_cast<Play*>(p)->w;std::lock_guard g(w.lock);w.rumble=r;
+            }
+        };
+        hooks.stats=[](void* p,const classic::stream::LiveStats& s){
+            auto& a=*static_cast<Play*>(p);auto& w=a.w;
+            const unsigned q=w.media.queueUs,d=w.media.decodeUs,r=w.media.renderUs;
+            char line[240];
+            std::snprintf(line,sizeof(line),"NVST %ux%u recv %.0f dec %.0f out %.0f fps %.1f Mb/s net %d ms queue %.1f decode %.1f render %.1f ms lost %llu input %u",
+                s.width,s.height,s.receivedFps,s.decodedFps,s.presentedFps,s.kbps/1000.,s.rttMs,q/1000.,d/1000.,r/1000.,s.lostFrames,a.inputs);
+            opennow_media_note(line);
+            std::lock_guard g(w.lock);
+            w.view.rttMs=s.rttMs;w.view.shownFps=static_cast<int>(s.presentedFps+.5);w.view.receivedMbps=s.kbps/1000.;
+            w.view.queueUs=q;w.view.decodeUs=d;w.view.renderUs=r;w.view.stats=line;
+        };
+        opennow_media_note("NVST starting native session");
+        const auto result=classic::run(env,origin,cloud.keyboardLayout(),login.cloudToken(),device,game,target);
+        char line[180];std::snprintf(line,sizeof(line),"NVST status=%d RTSP=%d/%d/%d/%d/%d frames=%llu presented=%u released=%d",
+            result.status,result.rtspOptions,result.rtspDescribe,result.rtspSetup,result.rtspAnnounce,result.rtspPlay,
+            result.frames,result.presented,result.released);
+        opennow_media_note(line);
+        if(login.view().state!=State::authenticated){resetAccount();return;}
+        if(result.seatHeld())failure="Could not end the cloud session. Retrying cleanup.";
+        else if(result.conflict)failure="Another cloud session is active. End it on the other device first.";
+        else if(result.notEntitled)failure="GeForce NOW did not grant access to this store version.";
+        else if(!result.userQuit&&!nativeCancelled()&&!(result.serverEnded&&result.pictureShown()))
+            failure=result.pictureShown()?"The native stream disconnected.":"Native 4K streaming could not start. Try 1440p with WebRTC.";
     }
     void handle(const Command& c) {
         const auto now=clockUs()/1000000;
@@ -271,7 +389,9 @@ struct App::Worker {
                     Preferences use=preferences;constrain(use,limits);
                     char note[128];std::snprintf(note,sizeof(note),"LAUNCH requested %dp%d %s %d Mb/s region=%s",use.height,use.fps,usesHevc(use)?"HEVC":"H.264",use.mbps,use.region.empty()?"auto":"manual");
                     opennow_media_note(note);cloud.selectRegion(use.region.c_str());
-                    cloud.launchEntry(activeSource(),static_cast<unsigned>(c.value),login.cloudToken(),device,now,streamSettings(use),2);
+                    const auto settings=streamSettings(use);
+                    if(settings.engine==StreamEngine::classic)launchNative(catalog.games[c.value],settings);
+                    else cloud.launchEntry(activeSource(),static_cast<unsigned>(c.value),login.cloudToken(),device,now,settings,2);
                 }
             }
             break;

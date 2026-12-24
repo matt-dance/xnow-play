@@ -8,7 +8,7 @@ libraries from vcpkg, in `LICENSES.txt`.
 
 | From | License | Used for |
 | --- | --- | --- |
-| [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) at `403a630`, by Portablelle, BlackBearReloaded and contributors | GPL-3.0-or-later | Most of `core/src`; `tests/rtp_layout_test.c` |
+| [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) at `403a630`, by Portablelle, BlackBearReloaded and contributors | GPL-3.0-or-later | Most of `core/src`, including native NVST, `tests/classic_*` and `tests/rtp_layout_test.c` |
 | [OpenNOW-Switch](https://github.com/OpenCloudGaming/OpenNOW-Switch), Copyright (c) 2026 OpenCloudGaming | MIT, `licenses/OpenNOW-Switch.txt` | Sign-in, catalog, signaling, WebSocket, SDP and audio packet code, received through OpenNOW-PS5 |
 | [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW) for desktop and Android, Copyright (c) 2025 Zortos | MIT, `licenses/OpenNOW-Android.txt`; parts taken from v0.5.5 are GPL-3.0-or-later | Session, input, quality report and haptic formats, received through OpenNOW-PS5. Its Console Mode inspired the interface |
 | [libpeer](https://github.com/sepfy/libpeer), Copyright (c) 2021 sepfy | MIT, `licenses/libpeer.txt` | `core/libpeer`, changed for GeForce NOW and Windows |

@@ -31,6 +31,7 @@ How XNOW Play is put together, how to build and debug it, and what has already g
 | Library, launch, queue, session cleanup | Works | Mac client; `SESSION ended` confirmed every run |
 | WebRTC stream: ICE, DTLS-SRTP, SCTP data channels | Works | Mac client |
 | 1080p60 H.264, 30 Mb/s | Works: steady 60 fps, nothing lost, clean picture | Mac client |
+| Native NVST 3840×2160 at 120 FPS | 15 s capture, 1,589 HEVC Main 10 frames, decoded offline without errors, session released | Mac CLI, file sink |
 | 1440p120 HEVC Main10, 75 Mb/s | Works: steady 120 fps, 3,604 frames, no errors | Mac client |
 | Opus stereo audio | Arrives and decodes; real sound in the recording | Mac client |
 | Plan limits (MES subscription) | Works: an Ultimate plan lists 80 profiles, up to 5120x2880 at 360 FPS | Mac client |
@@ -45,6 +46,7 @@ How XNOW Play is put together, how to build and debug it, and what has already g
 | Path | What it is |
 | --- | --- |
 | `core/src`, `core/libpeer` | Sign-in, catalog, sessions, signaling, WebRTC. From [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) at `403a630` (GPL-3.0). Commit `efbc5b2` holds those files unmodified, so `git diff efbc5b2 -- core` shows every local change |
+| `core/src/classic_*`, `tests/classic_*` | Native NVST protocol and tests from OpenNOW-PS5 `403a630`, adapted for this app. `native_transport.*` connects the WebSocket, UDP and media sinks |
 | `core/src/app.*` | New. The `App` worker thread that drives login, library, launch, stream and cleanup. Front ends read `snapshot()` and post commands |
 | `core/src/preferences.*` | New. Settings model: limits per console, display and plan; presets; saving to `settings.txt` |
 | `core/src/stream/media.*` | New. Codec-neutral pipeline (compressed queue, keyframe recovery, decode thread) with `VideoSink` and `AudioSink` interfaces |
@@ -156,15 +158,15 @@ This catches compile errors only. MSVC, UWP linking and packaging are tested onl
 - **Build 20 closed by itself** shortly after a game was quit. The cause is unconfirmed; failed drawing during the
   HDMI mode switch is the main suspect. If it happens again, start with the end of `xnow.log`.
 - **Quitting inside a game** has not been tried against a real session since that code changed.
-- **Presets are guesses.** Series S: Balanced 1080p120, Best 1440p60. Series X: Balanced 1440p60, Best 1440p120.
-  Measure decode time and shown fps on hardware and adjust in `presetFor`.
-- **Not built:** 4K and HDR, keyboard and mouse, more than one controller, surround, free-tier
-  ad playback (the app stops with a message if ads are required).
-- **4K and HDR path:** GeForce NOW gives browser-identity WebRTC seats at most 1440p. OpenNOW-PS5 has a native
-  "classic" NVST streamer (`src/classic_*.cpp`, `docs/CLASSIC_STREAMER.md`) that reached 4K120 HEVC Main10 and
-  HDR on PS5. Porting it is the next large feature. HDR output on Xbox also needs a 10-bit swap chain and HDMI
-  mode handling.
-- **Terms of service:** NVIDIA's terms bar reverse engineering and allow discretionary termination. XNOW Play
-  presents itself as a Windows browser. Everyone who uses it takes that account risk.
+- **Presets need measurements.** On Series X, Best prefers 4K if the plan and display support it.
+  Separate 4K60 and 1080p120 entries do not count as 4K120. Manual requests bypass HDMI limits only.
+- **Native playback.** Choosing 2160p uses NVST. Lower resolutions retain WebRTC. The worker records the
+  native session before polling and retries failed cleanup using its native identity. The same video and
+  audio sinks handle both engines. Do not enable upstream protocol traces in production logs.
+- **Hardware check.** Try 4K60 first, then 4K120. Compare the Quick Menu stream, HDMI and shown FPS
+  against the DEVICE, DISPLAY, STREAM and NVST log lines. Check the controller, sound, end game and
+  restoration of the original display mode. A file capture measures delivery only.
+- **Remaining features** include HDR output, keyboard and mouse, multiple controllers, surround and ad playback.
+- **Account risk.** The WebRTC path uses a browser identity and native NVST uses a Windows client identity.
 - **Upstream drift:** NVIDIA changes its service without notice; it restricted WebRTC seats to browser identities
   on 2026-10-27. Fixes usually land first in OpenNOW-PS5 or OpenNOW; compare against them.

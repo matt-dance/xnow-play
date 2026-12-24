@@ -13,7 +13,7 @@ public:
     bool ready() const noexcept { return buffer_ != nullptr; }
     static Response request(void*, const char*, const char*, const char*, const char*, const char*) noexcept;
     // Same transport, but CloudMatch /v2/ calls carry the native Windows classic-streamer identity
-    // (upstream OpenNOW cloudmatch_headers) instead of the browser/WebRTC one. Used only by the opt-in classic probe.
+    // (upstream OpenNOW cloudmatch_headers) instead of the browser/WebRTC one. Used for native 4K sessions.
     static Response requestNative(void*, const char*, const char*, const char*, const char*, const char*) noexcept;
     static bool allowCloudEndpoint(void*,const char*) noexcept;
 private:

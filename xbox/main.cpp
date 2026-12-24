@@ -102,6 +102,7 @@ struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
             else std::this_thread::sleep_for(std::chrono::milliseconds(16)); // suspended: nothing may be drawn
         }
         stopInputThread();
+        matchDisplay(0,0);
         if(ending_.joinable())ending_.join();
         app_.reset();
     }
@@ -111,7 +112,7 @@ private:
         decoder_=std::make_unique<VideoDecoder>(renderer_->device());
     }
     void attachRenderer() {
-        const auto size=displaySize();
+        device_=detectDevice();const auto size=displaySize(device_);
         renderer_->attach(reinterpret_cast<::IUnknown*>(get_abi(window_)),size.width,size.height);
     }
     // Drawing can fail for a moment while the TV changes modes, and for good when the graphics device is lost.
@@ -151,13 +152,22 @@ private:
     void startApp() {
         stopInputThread();
         if(ending_.joinable())ending_.join(); // the decoder and audio output belong to one App at a time
-        device_=detectDevice();device_.vrr=renderer_->tearingSupported(); // the TV may have changed while suspended
+        refreshDisplay(device_);nextDisplayCheck_=0;device_.vrr=renderer_->tearingSupported(); // the TV may have changed while suspended
         navigation_={};streaming_=false;
         app_=std::make_unique<opennow::App>(*decoder_,audio_,device_);app_->start();
         startInputThread();
     }
     void step() {
-        const auto now=opennow_clock_us();const auto view=app_->snapshot();
+        const auto now=opennow_clock_us();auto view=app_->snapshot();
+        // Avoid enumerating modes in the normal playback loop once HDMI has settled.
+        const bool check=now>=nextDisplayCheck_&&(!streaming_||now<settleUntil_||navigation_.ui().quickMenu);
+        if(check) {
+            refreshDisplay(device_);
+            const auto size=displaySize(device_);
+            renderer_->resize(size.width,size.height);
+            nextDisplayCheck_=now+3000000;
+        }
+        view.limits.device=device_;
         inputDeadzone_.store(view.preferences.deadzone,std::memory_order_relaxed);
         inputVibration_.store(view.preferences.vibration,std::memory_order_relaxed);
         const auto pad=readPad(view.preferences.deadzone).state;
@@ -168,7 +178,10 @@ private:
         // At 120 Hz a finished picture waits half as long for the TV, whatever the game's own rate.
         const bool fast=view.limits.device.display120&&view.preferences.sync!=opennow::SyncMode::vsync;
         const std::pair mode{!streaming?0:fast?std::max(120,view.streamFps):view.streamFps,streaming?view.streamHeight:0};
-        if(mode!=displayMode_){displayMode_=mode;matchDisplay(mode.first,mode.second);}
+        if(mode!=displayMode_||check) {
+            if(mode!=displayMode_){nextDisplayCheck_=now+1000000;settleUntil_=now+15000000;}
+            displayMode_=mode;matchDisplay(mode.first,mode.second);
+        }
         // Showing the same picture again would only make the next one wait.
         if(streaming&&!started&&!decoder_->hasFrame()&&!renderer_->overlayChanged(view,navigation_.ui(),now)&&now<drawnAt_+500000)return;
         const auto drawn=renderer_->draw(view,navigation_.ui(),*decoder_,now);drawnAt_=now;
@@ -248,7 +261,7 @@ private:
     std::mutex suspendLock_;SuspendingDeferral suspend_{nullptr};
     std::atomic_bool suspending_{false},resumed_{false};
     CoreWindow window_{nullptr};
-    std::uint64_t failingSince_=0,rebuiltAt_=0;unsigned rebuilds_=0;
+    std::uint64_t failingSince_=0,rebuiltAt_=0,nextDisplayCheck_=0,settleUntil_=0;unsigned rebuilds_=0;
     opennow::Device device_;Navigation navigation_;
     bool closed_=false,streaming_=false;std::uint64_t drawnAt_=0;std::pair<int,int> displayMode_{};
 };

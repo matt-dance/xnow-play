@@ -2,6 +2,7 @@
 // Checks for the code this port adds or changes. Upstream's own tests cover the rest.
 #include "app.hpp"
 #include "../xbox/library_grid.hpp"
+#include "../xbox/display_modes.hpp"
 #include "../xbox/pad_gate.hpp"
 #include "platform.h"
 #include "secure_store.hpp"
@@ -165,14 +166,37 @@ void preferences(const std::string& root) {
     // The setting just changed wins.
     Preferences p;p.codec=CodecChoice::h264;change(p,Setting::frameRate,1,s,{});CHECK(p.fps==120&&p.codec==CodecChoice::automatic&&usesHevc(p));
     p=bestX;p.codec=CodecChoice::automatic;change(p,Setting::codec,1,x,{});CHECK(p.codec==CodecChoice::h264&&p.height==1080&&p.fps==60);
-    p=first;change(p,Setting::frameRate,1,sixty,{});CHECK(p.fps==60);
+    p=first;change(p,Setting::frameRate,1,sixty,{});CHECK(p.fps==120);
+    change(p,Setting::resolution,1,sixty,{});change(p,Setting::resolution,1,sixty,{});
+    constrain(p,sixty);
+    CHECK(p.height==2160&&p.fps==120&&p.mbps==100&&usesHevc(p)&&!unavailable(p,sixty));
+    CHECK(streamSettings(p).engine==StreamEngine::classic&&streamSettings(p).width==3840);
+    CHECK(settingHelp(Setting::frameRate,p,sixty).find("60 Hz")!=std::string::npos);
+    change(p,Setting::resolution,-1,sixty,{});
+    CHECK(p.height==1440&&p.fps==120&&streamSettings(p).engine==StreamEngine::webrtc);
+    // Distinct modes must never combine into a fictional 4K120 capability.
+    Limits tv=sixty;
+    const display::Mode uhd{3840,2160,59.94},fast{1920,1080,120},both{3840,2160,119.88};
+    display::observe(tv.device,uhd,true);display::observe(tv.device,fast);
+    CHECK(tv.device.outputHz==60&&tv.device.display4k&&tv.device.display120&&!tv.device.display4k120);
+    const auto quality=presetFor(Preset::best,tv,first);
+    CHECK(quality.height==2160&&quality.fps==60&&quality.mbps==75);
+    CHECK(display::rank(uhd,120,2160)>display::rank(fast,120,2160)&&display::rank(fast,120,1440)>display::rank(uhd,120,1440));
+    CHECK(display::rank(both,120,2160)>display::rank(uhd,120,2160));
+    display::observe(tv.device,both,true);
+    CHECK(tv.device.outputHz==120&&tv.device.display4k120);
+    const auto native=presetFor(Preset::best,tv,first);
+    CHECK(native.height==2160&&native.fps==120&&native.mbps==100);
+    const Limits restricted{tv.device,profile({{3840,2160,60},{2560,1440,120}})};
+    p=quality;change(p,Setting::frameRate,1,restricted,{});CHECK(p.fps==120&&p.height==1440);
+    change(p,Setting::resolution,1,restricted,{});CHECK(p.fps==60&&p.height==2160);
     p=first;change(p,Setting::resolution,1,basic,{});CHECK(p.height==1080);
     // A plan with 120 FPS only at 1080p.
     const Limits mixed{{Console::seriesX,true},profile({{2560,1440,60},{1920,1080,120}})};
     p=first;p.height=1440;change(p,Setting::frameRate,1,mixed,{});CHECK(p.fps==120&&p.height==1080);
     change(p,Setting::resolution,1,mixed,{});CHECK(p.height==1440&&p.fps==60);
     // Every reachable combination can be requested, on every console, display and plan.
-    for(const auto* limits:{&s,&x,&sixty,&basic,&mixed})for(unsigned seed=1;seed<4000;++seed) {
+    for(const auto* limits:{&s,&x,&sixty,&basic,&mixed,&restricted})for(unsigned seed=1;seed<4000;++seed) {
         static Preferences walk;if(seed==1){walk=first;constrain(walk,*limits);}
         const unsigned r=seed*2654435761u;change(walk,static_cast<Setting>((r>>8)%static_cast<unsigned>(Setting::count)),(r>>20)&1?1:-1,*limits,{{"France 1",9}});
         CHECK(!unavailable(walk,*limits)&&validateSettings(streamSettings(walk))==SettingsError::none);
@@ -200,6 +224,7 @@ void preferences(const std::string& root) {
     }
     CHECK(savePreferences(path.c_str(),p)&&savePreferences(path.c_str(),p)&&loadPreferences(path.c_str(),x)==p);
     CHECK(loadPreferences(path.c_str(),basic).height==1080);
+    CHECK(savePreferences(path.c_str(),native)&&loadPreferences(path.c_str(),sixty)==native);
     // Legacy tearing=1 preference migrates cleanly to SyncMode::vrr.
     { std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("tearing=1\n",f);std::fclose(f); }
     CHECK(loadPreferences(path.c_str(),x).sync==SyncMode::vrr);

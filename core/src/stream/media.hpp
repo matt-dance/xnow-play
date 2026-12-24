@@ -51,6 +51,7 @@ public:
     std::atomic_uint audioPackets{0},audioErrors{0},audioRecovered{0},audioConcealed{0},audioUnderruns{0},
         audioChannels{0},audioBytes{0},audioSamples{0},audioQueueFrames{0},audioDroppedFrames{0},
         audioFecAttempts{0},audioStereoFallbacks{0};
+    unsigned queueDepth(){std::lock_guard guard(lock_);return static_cast<unsigned>(compressed_.size());}
 private:
     void decodeLoop() noexcept;
     void updateAudioStats() noexcept;

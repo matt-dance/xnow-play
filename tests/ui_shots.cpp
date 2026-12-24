@@ -102,6 +102,9 @@ void all(Canvas& c) {
     v.games.clear();ui.searchOnResults=false;v.hasNext=false;c.shot("13-search-nothing",v,ui);
     ui={};ui.tab=ConsoleTab::settings;c.shot("14-settings",home,ui);ui.settingRow=6;c.shot("15-settings-sync",home,ui);
     v=home;v.limits.device.display120=v.limits.device.vrr=false;v.preferences.sync=SyncMode::vsync;v.preferences.fps=60;v.regions.clear();v.measuring=true;ui.settingRow=9;c.shot("16-settings-60hz",v,ui);
+    auto fourK=home;fourK.limits.device={Console::seriesX,true,true,true,true,3840,2160,120};
+    fourK.preferences=presetFor(Preset::best,fourK.limits,{});
+    ui.settingRow=1;c.shot("16b-settings-4k",fourK,ui);
     ui={};v={};v.screen=Screen::signIn;v.message="Sign in to play your games.";c.shot("17-sign-in",v,ui);
     v.code="ABCD1234";v.url="https://nvidia.com/activate";v.qrUrl="https://login.nvidia.com/activate?code=ABCD1234";v.expiresIn=583;v.canSignOut=true;c.shot("18-sign-in-code",v,ui);
     v=home;v.screen=Screen::loading;v.games.clear();v.message="Loading your library...";c.shot("19-loading",v,ui);
@@ -109,6 +112,7 @@ void all(Canvas& c) {
     v.title="Starfield";v.queuePosition=-1;v.message="Starting...";c.shot("21-launching",v,ui);
     v.screen=Screen::error;v.message="Your plan's queue plays ads, which this app cannot show. Start the game in the official GeForce NOW app instead";c.shot("22-error",v,ui);
     v.screen=Screen::streaming;v.games.clear();v.inputReady=true;v.shownFps=119;v.rttMs=23;v.receivedMbps=61.4;v.queueUs=900;v.decodeUs=4100;v.renderUs=2300;
+    v.limits.device=fourK.limits.device;v.streamHeight=2160;v.streamFps=120;
     v.preferences.stats=true;c.shot("23-statistics",v,ui);ui.quickMenu=true;c.shot("24-quick-menu",v,ui);ui.quickRow=2;v.preferences.sync=SyncMode::vrr;c.shot("25-quick-menu-sync",v,ui);
     ui.dialog=Dialog::endGame;c.shot("26-end-game",v,ui);ui={};ui.exitHold=.6f;v.preferences.stats=false;c.shot("27-hold-to-end",v,ui);
     ui={};v.inputReady=false;c.shot("28-connecting-controller",v,ui);

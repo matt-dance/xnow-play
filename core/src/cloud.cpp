@@ -1166,11 +1166,11 @@ SessionCheck Cloud::checkSession(const char* jwt,const char* device) noexcept {
     const int state=sessionStatus(session);
     return state==7?SessionCheck::over:state>=0&&state<7?SessionCheck::running:SessionCheck::unknown;
 }
-bool Cloud::stop(const char* jwt,const char* device) noexcept {
+bool Cloud::stop(const char* jwt,const char* device,Request transport) noexcept {
     if(!*session_.id&&recoveryBlocked_){failLaunch("Check the existing cloud session before stopping it");return false;}
     if(*session_.id){
         char url[768];std::snprintf(url,sizeof(url),"%sv2/session/%s",*controlBase_?controlBase_:base_,session_.id);
-        auto r=request_(context_,"DELETE",url,nullptr,jwt,device);
+        auto r=(transport?transport:request_)(context_,"DELETE",url,nullptr,jwt,device);
         if(r.error||((r.status!=404&&r.status!=410)&&(r.status<200||r.status>=300))){fail("Unable to stop cloud session");view_.stopFailed=true;return false;}
         if(r.status!=204&&r.status!=404&&r.status!=410&&r.length){Json root(r);if(!root.p||(obj(root.p,"requestStatus")&&number(obj(root.p,"requestStatus"),"statusCode")!=1)){fail("Cloud service rejected session cleanup. The session is retained");view_.stopFailed=true;return false;}}
     }

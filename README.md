@@ -6,10 +6,10 @@ controller and low input delay. You need your own GeForce NOW account and a cons
 > XNOW Play is a separate project. It builds on code from [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW), whose
 > authors neither make nor support it. It is not affiliated with NVIDIA or Microsoft either.
 >
-> It identifies itself to GeForce NOW as a Windows browser, as OpenNOW clients do, which NVIDIA's terms may not
-> allow. You use it at your own account's risk.
+> It uses a Windows browser identity for WebRTC and a native Windows identity for NVST. NVIDIA may restrict
+> unofficial clients. You use it at your own account's risk.
 
-**Status: early testing.** It has been tried on one Xbox Series S.
+**Status: early testing.** The interface has been tried on Series S and X. Native 4K playback needs console testing.
 
 ## Install on the console
 
@@ -47,8 +47,8 @@ Changes are saved at once. Picture settings apply to the next game you start, th
 
 | Setting | Values |
 | --- | --- |
-| Preset | Most compatible, Balanced, Best. Series S: 1080p60, 1080p120, 1440p60. Series X: 1080p60, 1440p60, 1440p120 |
-| Resolution | 720p, 1080p, 1440p |
+| Preset | Most compatible, Balanced, Best. Series S: 1080p60, 1080p120, 1440p60. Series X up to 4K120 depending on HDMI and plan |
+| Resolution | 720p, 1080p, 1440p, 2160p (4K) |
 | Frame rate | 30, 60, 120 FPS |
 | Maximum bitrate | 5 to 100 Mb/s |
 | Video codec | Automatic, H.264 (up to 1080p60), HEVC |
@@ -56,8 +56,14 @@ Changes are saved at once. Picture settings apply to the next game you start, th
 | Display sync | VSync, VSync at 120 Hz, VRR |
 | Also | Stream statistics, stick dead zone, vibration |
 
-Only choices that the console, display and GeForce NOW plan allow can be selected. The presets are starting points
-that have not been measured on hardware yet.
+**To test 4K120**, select **3840 x 2160**, then **120 FPS** with **Automatic (HEVC)**. This sets a
+100 Mb/s ceiling and uses experimental native NVST streaming. Select 1440p or lower to use WebRTC again.
+The GeForce NOW plan must include the combination. The game and server may deliver fewer frames.
+
+Settings shows the current HDMI output and the 120 Hz modes Xbox reports. Presets take those modes into
+account. Manual stream choices remain available even when the TV reports only 60 Hz. Open the Quick Menu
+with View + Menu to compare the negotiated stream, measured frame rate and HDMI output. A 60 Hz output
+can show at most 60 distinct frames per second.
 
 **Display sync** decides how soon a frame reaches the TV. It does not change the picture quality of the stream.
 
@@ -84,7 +90,8 @@ build/xnow-cli                        # sign in, then list your library
 build/xnow-cli --game "slime rancher" --seconds 30  # stream one game to state/video.h264
 build/xnow-cli --regions              # data centers and their delay
 build/xnow-cli --height 1440 --fps 120 --mbps 75   # remembered for the next game
-ffplay state/video.h264
+build/xnow-cli --height 2160 --fps 120 --mbps 100 --codec hevc --game "slime rancher" --seconds 15
+ffplay state/video.hevc
 ```
 
 On a Mac the login is a plain file, `state/account.bin`, that only you can read. On Xbox it is encrypted with DPAPI.
@@ -92,8 +99,8 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 ## Layout
 
 - `core/src`, `core/libpeer`: sign-in, catalog, sessions, signaling and WebRTC, from
-  [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) at `403a630`. The first commit has those files
-  unmodified, so `git diff efbc5b2 -- core` shows every change. `app.cpp`, `platform.*`, `secure_store.*` and
+  [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) at `403a630`. The initial WebRTC import is in `efbc5b2`. The native NVST
+  files (`classic_*`) and tests were added later from the same upstream revision. `app.cpp`, `platform.*`, `secure_store.*` and
   `stream/media.*` are new here. The code keeps the `opennow` namespace so it stays easy to compare with OpenNOW.
 - `core/compat/win`: small stand-ins for the POSIX headers.
 - `xbox`: the UWP app (Direct3D 11, FFmpeg D3D11VA, XAudio2).
@@ -102,7 +109,7 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 
 ## Known limits
 
-- Up to 1440p120 SDR, stereo. 4K and HDR need NVIDIA's native protocol, which is not ported yet.
+- SDR and stereo only. WebRTC goes up to 1440p120. Native 4K120 has been received on a Mac with the CLI.
 - No keyboard or mouse.
 - One controller.
 - Plans whose queue shows ads cannot start a game, because the app does not play them.

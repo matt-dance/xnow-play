@@ -89,7 +89,7 @@ public:
     void dismissLaunchError() noexcept;
     RecoveryResult recover(const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2,const Session* retained=nullptr,bool allowRetainedResume=true,const Game* requested=nullptr) noexcept;
     void tick(const char* jwt,const char* device,std::uint64_t now) noexcept;
-    bool stop(const char* jwt,const char* device) noexcept;
+    bool stop(const char* jwt,const char* device,Request transport=nullptr) noexcept;
     // Asks NVIDIA whether the current session still exists, without changing anything here.
     SessionCheck checkSession(const char* jwt,const char* device) noexcept;
     // The queued session's current ad, or an empty id when none is listed.

@@ -25,7 +25,7 @@ struct Sinks:VideoSink,AudioSink {
 };
 struct Server {
     std::atomic_uint64_t seconds{100};
-    std::atomic_uint deletes{0};
+    std::atomic_uint deletes{0},nativeDeletes{0};
     std::atomic_uint launches{0};
     std::atomic_bool secondUser{false},catalogDown{false},hold{false},breakWorker{false};
     static std::uint64_t clock(void* ctx){if(static_cast<Server*>(ctx)->breakWorker.exchange(false))throw std::runtime_error("test");return static_cast<Server*>(ctx)->seconds.load()*1000000ull;}
@@ -51,10 +51,16 @@ struct Server {
             R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
         if(url.find("/subscriptions?")!=url.npos)return json(self.secondUser?R"({"membershipTier":"FREE"})":R"({"membershipTier":"ULTIMATE"})");
         if(std::string_view(method)=="DELETE") {
+            if(url.ends_with("/native")){++self.nativeDeletes;return {204};}
             CHECK(url.ends_with("/leftover")||url.ends_with("/seat4")); // never delete an expired queue or another user's session
             return {++self.deletes==1?503L:204L};
         }
         if(url.find("/v2/session?")!=url.npos) {
+            const std::string_view payload(body);
+            if(payload.find(R"("streamerVersion":"14")")!=payload.npos) {
+                CHECK(payload.find(R"("widthInPixels":3840)")!=payload.npos&&payload.find(R"("framesPerSecond":120)")!=payload.npos);
+                return json(R"({"requestStatus":{"statusCode":1},"session":{"status":1,"sessionId":"native"}})");
+            }
             ++self.launches;
             if(self.launches==3)return {0,nullptr,0,"Could not connect to 192.0.2.1"};
             return json(std::string(R"({"requestStatus":{"statusCode":1},"session":{"status":"queued","queuePosition":4,"sessionId":"seat)")+
@@ -195,6 +201,19 @@ int main() {
         CHECK(ui.dialog==Dialog::none&&app.snapshot().signedIn);
         pad.press(padB);pad.press(padB);CHECK(ui.tab==ConsoleTab::myGames);settled();
         quickMenu(app);screen(app,Screen::library);CHECK(server.launches==0);
+    }
+    // Cancel a queued native stream. Record ownership before polling, then release only that seat.
+    {
+        const auto saved=app.snapshot().preferences;
+        auto uhd=saved;uhd.height=2160;uhd.fps=120;uhd.mbps=100;uhd.codec=CodecChoice::automatic;
+        app.setPreferences(uhd);app.launch(0,app.snapshot().games.at(0));
+        waitFor(app,[&](const Snapshot& v){return v.screen==Screen::launching&&std::filesystem::exists(path);});
+        std::vector<unsigned char> bytes;
+        CHECK(secureStore::read(path,bytes,4096)&&bytes.size()>sizeof(old));
+        CHECK(std::string_view(reinterpret_cast<const char*>(bytes.data()),7)=="ONSESS3");
+        app.back();screen(app,Screen::library);
+        CHECK(server.nativeDeletes==1&&server.launches==0&&!std::filesystem::exists(path));
+        app.setPreferences(saved);
     }
     auto queue=[&](const char* id){
         app.launch(0,app.snapshot().games.at(0));CHECK(app.snapshot().screen==Screen::launching&&app.snapshot().title=="Alpha");
