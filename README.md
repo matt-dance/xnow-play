@@ -74,7 +74,7 @@ can show at most 60 distinct frames per second.
   settings, the picture can tear.
 
 **Logs:** in Device Portal, open File Explorer > LocalAppData > XNOW > LocalState > `xnow.log`.
-`xnow.log.prev` is the run before. Logs leave out tokens, session IDs and addresses.
+The preceding three runs are kept as `xnow.log.prev`, `xnow.log.prev2` and `xnow.log.prev3`. Logs leave out tokens, session IDs and addresses.
 
 ## Try the core on a Mac
 

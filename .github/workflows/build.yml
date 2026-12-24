@@ -103,3 +103,9 @@ jobs:
           name: XNOW-Play-${{ github.run_number }}
           path: upload
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'xbox'
+        with:
+          name: XNOW-map-${{ github.run_number }}
+          path: build/xbox/XNOW.map
+          if-no-files-found: error

@@ -14,7 +14,7 @@ void opennow_media_note(const char* line);
 void opennow_fatal_note(const char* line); // from a crash handler: never waits for the log
 /* Call once at startup, before any other thread runs. storage must already exist. */
 void opennow_set_paths(const char* storage, const char* assets);
-/* Opens storage/name for the log, keeping the previous run's as name.prev. */
+/* Opens storage/name for the log, keeping name.prev, name.prev2 and name.prev3. */
 void opennow_open_log(const char* name, int also_stderr);
 void opennow_close_log(void);
 /* Best-effort priority boost for real-time media/network threads (1 = above normal, 2 = highest). */

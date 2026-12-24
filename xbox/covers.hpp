@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -20,6 +21,10 @@ struct Cover {
 class Covers {
 public:
     Covers();
+    enum class Result { ready, retry, failed };
+    using Fetch=std::function<Result(Cover&,opennow::Http&)>;
+    explicit Covers(Fetch fetch);
+    static constexpr unsigned capacity=4; // decoded images waiting for the UI
     ~Covers();
     // Replaces what to fetch, most important first. Downloads still wanted carry on. Empty stops
     // everything and lets artwork that failed be tried again later.
@@ -30,11 +35,13 @@ private:
     struct Worker {opennow::Http http;std::string url;std::thread thread;};
     struct Attempt {unsigned count=0;Clock::time_point next{};bool failed=false;};
     void run(Worker&);
+    void stop() noexcept;
+    Fetch fetch_;
     std::mutex lock_; // guards everything below, except each worker's http
     std::condition_variable wake_;
     std::vector<std::string> wanted_;
     std::map<std::string,Attempt> attempts_;
     std::deque<Cover> ready_;
     bool quit_=false,warned_=false;
-    std::array<Worker,3> workers_;
+    std::array<Worker,2> workers_;
 };

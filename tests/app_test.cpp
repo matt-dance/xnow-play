@@ -183,6 +183,21 @@ int main() {
     waitFor(app,[](const Snapshot& v){return !v.catalogFailed&&!v.catalogLoading&&!v.games.empty();});
     app.setCatalogMode(CatalogMode::library);
     waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.catalogLoading&&!v.games.empty();});
+    // Rapidly alternate the grid, search, details and settings while the catalog is busy.
+    // The render loop consumes the same pre-input snapshot for the rest of each frame.
+    {
+        Pad pad{app};
+        server.hold=true;
+        for(unsigned i=0;i<125;++i) {
+            pad.press(padRB);pad.press(padDown);pad.press(padX);
+            pad.press(padB);pad.press(padY);pad.press(padY);
+            pad.press(padMenu);pad.press(padDown);pad.press(padB);pad.press(padB);
+            CHECK(pad.nav.ui().tab==ConsoleTab::myGames);
+        }
+        server.hold=false;
+        waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.catalogLoading&&v.games.size()==1;});
+        CHECK(server.launches==0);
+    }
     // An unexpected failure ends in a message, not in a closed app.
     server.breakWorker=true;screen(app,Screen::error);app.back();screen(app,Screen::library);
     // Only the game that was on screen can start.
@@ -247,5 +262,9 @@ int main() {
     std::string log((std::istreambuf_iterator<char>(file)),{});
     CHECK(log.find("LAUNCH failed")!=log.npos&&log.find("192.0.2.1")==log.npos&&log.find("seat5")==log.npos);
     file.close();
+    for(int i=0;i<3;++i){opennow_open_log("app.log",0);opennow_media_note("APP start");opennow_close_log();}
+    std::ifstream original(root/"app.log.prev3");
+    CHECK(original.good()&&std::string((std::istreambuf_iterator<char>(original)),{})==log);
+    original.close();
     std::filesystem::remove_all(root);
 }

@@ -24,7 +24,7 @@ foreach(notice ${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md ${CMAKE_SOURCE_DIR}/LI
     file(APPEND ${NOTICES} "==== ${title} ====\n\n${text}\n\n")
 endforeach()
 
-add_executable(XNOW WIN32 main.cpp navigation.cpp interface.cpp covers.cpp console.cpp renderer.cpp video_decoder.cpp audio_output.cpp
+add_executable(XNOW WIN32 main.cpp navigation.cpp interface.cpp covers.cpp cover_queue.cpp console.cpp renderer.cpp video_decoder.cpp audio_output.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/Package.appxmanifest ${LOGOS} ${CERTIFICATES} ${NOTICES})
 set_source_files_properties(${LOGOS} PROPERTIES VS_DEPLOYMENT_CONTENT 1 VS_DEPLOYMENT_LOCATION Assets)
 set_source_files_properties(${CERTIFICATES} ${NOTICES} PROPERTIES VS_DEPLOYMENT_CONTENT 1 VS_DEPLOYMENT_LOCATION "")
@@ -49,5 +49,9 @@ foreach(stage vs ps)
     target_sources(XNOW PRIVATE ${header})
 endforeach()
 
+# Keep the Release function addresses for interpreting exception offsets in xnow.log.
+if(MSVC)
+    target_link_options(XNOW PRIVATE "/MAP:${CMAKE_CURRENT_BINARY_DIR}/XNOW.map")
+endif()
 target_include_directories(XNOW PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${FFMPEG_INCLUDE})
 target_link_libraries(XNOW PRIVATE core ${AVCODEC} ${AVUTIL} WindowsApp mfuuid strmiids d3d11 dxgi d2d1 dwrite xaudio2 bcrypt ws2_32)

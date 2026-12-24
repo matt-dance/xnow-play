@@ -55,7 +55,11 @@ void opennow_open_log(const char* name, int also_stderr) {
     const std::string path = storageRoot + "/" + name, previous = path + ".prev";
     std::lock_guard lock(logMutex);
     if (logFile) std::fclose(logFile);
-    std::remove(previous.c_str());
+    // Keep enough history to investigate a crash after several restarts.
+    const auto older=previous+"2",oldest=previous+"3";
+    std::remove(oldest.c_str());
+    std::rename(older.c_str(),oldest.c_str());
+    std::rename(previous.c_str(),older.c_str());
     std::rename(path.c_str(), previous.c_str());
 #ifdef _WIN32
     logFile = _fsopen(path.c_str(), "wb", _SH_DENYNO); // Device Portal can download it while the app runs

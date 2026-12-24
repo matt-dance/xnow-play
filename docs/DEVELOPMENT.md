@@ -10,7 +10,7 @@ How XNOW Play is put together, how to build and debug it, and what has already g
 | `xbox/navigation.*`, `ui_state.hpp`, `library_grid.hpp` | What each button does in the menus. Portable, tested by `app_test` |
 | `xbox/pad_gate.hpp` | What the game may see of the controller. Portable, tested by `core_test` |
 | `xbox/interface.*` | Draws every screen with Direct2D. It knows nothing of the swap chain, so `ui-shots` can draw it on a PC |
-| `xbox/covers.*` | Downloads artwork on three threads and retries failures |
+| `xbox/covers.*` | Two workers and a four-image queue in `cover_queue.cpp`. Discard obsolete requests and retry transient failures |
 | `xbox/renderer.*` | Swap chain, video, artwork upload and presenting |
 | `xbox/main.cpp` | Window, input thread, main loop, suspend and resume |
 
@@ -36,7 +36,7 @@ How XNOW Play is put together, how to build and debug it, and what has already g
 | Opus stereo audio | Arrives and decodes; real sound in the recording | Mac client |
 | Plan limits (MES subscription) | Works: an Ultimate plan lists 80 profiles, up to 5120x2880 at 360 FPS | Mac client |
 | Data center list and delay | Works: 24 regions, nearest 22 to 28 ms (US West) | Mac client |
-| Core on Windows (MSVC) | All four suites pass | `core-tests` job |
+| Core on Windows (MSVC) | See the latest test results | `core-tests` job |
 | Xbox package | Builds | `xbox` job |
 | Series S gameplay | Playable: Diablo IV, Starfield, Path of Exile 2 | Played on a console, up to build 20 |
 | Series X | Not tried | |
@@ -101,13 +101,16 @@ This catches compile errors only. MSVC, UWP linking and packaging are tested onl
 ## Debugging on the console
 
 - Log: Device Portal (`https://<console>:11443`) > File Explorer > LocalAppData > `XNOW` >
-  LocalState > `xnow.log`, with the previous run in `xnow.log.prev`. Lines are tagged: `APP`, `DEVICE`,
+  LocalState > `xnow.log`, with three older logs in `xnow.log.prev`, `xnow.log.prev2` and `xnow.log.prev3`. Tags include `MENU`, `APP`, `DEVICE`,
   `D3D11`, `PLAN`, `LAUNCH`, `STREAM`, `ICE`, `VIDEO`, `DECODER`, `FFMPEG`, `RENDER`, `AUDIO`, `DISPLAY`,
   `ART`, `STATS`, `SESSION`, `MEMORY`, `FATAL`.
 - Keep `account.bin` and `session.bin` private. They contain NVIDIA tokens and session or account identifiers.
 - If the app disappears, read the end of the log. `APP window closed` or `APP exit`: the system or the user closed it.
   `FATAL`: an error nothing caught. `RENDER failed` followed by `RENDER starting again`: drawing failed and the app
-  rebuilt its graphics. If the log just stops, the system ended the app; Device Portal also keeps crash dumps.
+  rebuilt its graphics. An abrupt end alone does not identify the cause. Check Device Portal for a crash dump.
+- The private CI artifact `XNOW-map-<run>` holds the Release linker map for that exact package. For an XNOW
+  offset other than zero, add it to the preferred load address and compare the result to the Rva+Base column.
+  A zero offset indicates a fault outside XNOW.exe. Check the thread phase, last MENU and MEMORY entries too.
 
 ## How a game ends
 

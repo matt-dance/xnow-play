@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "renderer.hpp"
 #include "platform.h"
+#include "diagnostics.hpp"
 #include "video_decoder.hpp"
 #include "video_ps.h"
 #include "video_vs.h"
@@ -114,7 +115,9 @@ Renderer::DrawResult Renderer::draw(const opennow::Snapshot& view,const UiState&
     // Waiting before taking the picture means the newest one is shown.
     if(frameWaitable_)WaitForSingleObjectEx(frameWaitable_,100,TRUE);
     const bool streaming=view.screen==opennow::Screen::streaming;
+    diagnostics::phase="art upload";
     updateArt(view,ui);
+    diagnostics::phase="render";
     auto* target=target_.get();
     context_->OMSetRenderTargets(1,&target,nullptr);
     DrawResult result{};
@@ -136,12 +139,14 @@ Renderer::DrawResult Renderer::draw(const opennow::Snapshot& view,const UiState&
     if(needOverlay) {
         d2d_->SetTarget(canvas_.get());d2d_->BeginDraw();
         d2d_->SetTransform(D2D1_MATRIX_3X2_F{{{width_/Interface::width,0,0,height_/Interface::height,0,0}}});
+        diagnostics::phase="draw UI";
         try {interface_->draw(view,ui,now);}
         catch(...) {d2d_->EndDraw();d2d_->SetTarget(nullptr);throw;} // leaves Direct2D ready for the next try
         const HRESULT drawn=d2d_->EndDraw();d2d_->SetTarget(nullptr);
         check_hresult(drawn);
     } else interface_->hidden();
     const bool useTearing=streaming&&tearingSupported_&&view.preferences.sync==opennow::SyncMode::vrr;
+    diagnostics::phase="present";
     HRESULT presented=useTearing?swapChain_->Present(0,DXGI_PRESENT_ALLOW_TEARING):swapChain_->Present(1,0);
     if(FAILED(presented)&&useTearing)presented=swapChain_->Present(1,0);
     check_hresult(presented);
@@ -210,4 +215,7 @@ void Renderer::updateArt(const opennow::Snapshot& view,const UiState& ui) {
     }
 }
 bool Renderer::overlayChanged(const opennow::Snapshot& view,const UiState& ui,std::uint64_t now) const {return interface_->changed(view,ui,now);}
-void Renderer::trim() noexcept {if(auto d=device_.try_as<IDXGIDevice3>())d->Trim();}
+void Renderer::trim() noexcept {
+    interface_->forgetArt();requested_.clear();covers_.want({});
+    if(auto d=device_.try_as<IDXGIDevice3>())d->Trim();
+}

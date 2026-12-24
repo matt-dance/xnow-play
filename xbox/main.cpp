@@ -4,8 +4,10 @@
 #include "audio_output.hpp"
 #include "console.hpp"
 #include "navigation.hpp"
+#include "library_grid.hpp"
 #include "pad_gate.hpp"
 #include "platform.h"
+#include "diagnostics.hpp"
 #include "renderer.hpp"
 #include "video_decoder.hpp"
 #include <algorithm>
@@ -95,6 +97,7 @@ struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
         const auto dispatcher=CoreWindow::GetForCurrentThread().Dispatcher();
         while(!closed_) {
             if(streaming_)decoder_->waitForFrame(4); // returns as soon as a picture is decoded
+            diagnostics::phase="events";
             dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
             if(suspending_.exchange(false))suspend();
             if(resumed_.exchange(false)&&!app_)startApp();
@@ -127,8 +130,8 @@ private:
         } catch(...) {code=to_hresult();}
         const auto now=opennow_clock_us();const bool lost=renderer_->deviceLost();
         if(!failingSince_) {
-            failingSince_=now;char note[96];
-            std::snprintf(note,sizeof(note),"RENDER failed hr=0x%08x device lost=%d",static_cast<unsigned>(code),lost?1:0);opennow_media_note(note);
+            failingSince_=now;char note[144];
+            std::snprintf(note,sizeof(note),"RENDER failed hr=0x%08x device lost=%d phase=%s",static_cast<unsigned>(code),lost?1:0,diagnostics::phase);opennow_media_note(note);
         }
         if(lost||code==recreateTarget||now-failingSince_>5000000)rebuild();
         else std::this_thread::sleep_for(std::chrono::milliseconds(16));
@@ -157,21 +160,50 @@ private:
         app_=std::make_unique<opennow::App>(*decoder_,audio_,device_);app_->start();
         startInputThread();
     }
+    // Record menu transitions without game titles, search text, addresses or account data.
+    struct Menu {
+        ConsoleTab tab{};Dialog dialog{};
+        unsigned page=0,count=0,row=0;
+        bool loading=false,failed=false;
+        bool operator==(const Menu&) const=default;
+    };
+    Menu menu_{};
+    std::uint64_t nextMemory_=0;
+    void traceMenu(const opennow::Snapshot& view,std::uint64_t now) {
+        if(view.screen!=opennow::Screen::library){nextMemory_=0;return;}
+        const auto& ui=navigation_.ui();
+        const Menu menu{ui.tab,ui.dialog,view.page,static_cast<unsigned>(view.games.size()),
+            ui.tab==ConsoleTab::settings?ui.settingRow:consoleGrid::cellOf(ui.selected,!view.page&&ui.tab!=ConsoleTab::search).row,
+            view.catalogLoading,view.catalogFailed};
+        if(!nextMemory_||menu!=menu_) {
+            constexpr const char* tabs[]={"library","browse","search","settings"};
+            char line[144];
+            std::snprintf(line,sizeof(line),"MENU %s page=%u items=%u row=%u dialog=%u loading=%d failed=%d",
+                tabs[static_cast<unsigned>(menu.tab)],menu.page,menu.count,menu.row,
+                static_cast<unsigned>(menu.dialog),menu.loading,menu.failed);
+            opennow_media_note(line);menu_=menu;
+        }
+        if(now>=nextMemory_){noteMemory("menus");nextMemory_=now+15000000;}
+    }
     void step() {
+        diagnostics::phase="snapshot";
         const auto now=opennow_clock_us();auto view=app_->snapshot();
         // Avoid enumerating modes in the normal playback loop once HDMI has settled.
         const bool check=now>=nextDisplayCheck_&&(!streaming_||now<settleUntil_||navigation_.ui().quickMenu);
         if(check) {
+            diagnostics::phase="HDMI";
             refreshDisplay(device_);
             const auto size=displaySize(device_);
             renderer_->resize(size.width,size.height);
             nextDisplayCheck_=now+3000000;
         }
+        diagnostics::phase="navigation";
         view.limits.device=device_;
         inputDeadzone_.store(view.preferences.deadzone,std::memory_order_relaxed);
         inputVibration_.store(view.preferences.vibration,std::memory_order_relaxed);
         const auto pad=readPad(view.preferences.deadzone).state;
         passThrough(navigation_.update(view,pad,now,*app_),pad);
+        traceMenu(view,now);
         const bool streaming=view.screen==opennow::Screen::streaming,started=streaming&&!streaming_;
         if(streaming!=streaming_)noteMemory(started?"game shown":"game left");
         streaming_=streaming;
@@ -180,7 +212,7 @@ private:
         const std::pair mode{!streaming?0:fast?std::max(120,view.streamFps):view.streamFps,streaming?view.streamHeight:0};
         if(mode!=displayMode_||check) {
             if(mode!=displayMode_){nextDisplayCheck_=now+1000000;settleUntil_=now+15000000;}
-            displayMode_=mode;matchDisplay(mode.first,mode.second);
+            diagnostics::phase="HDMI";displayMode_=mode;matchDisplay(mode.first,mode.second);
         }
         // Showing the same picture again would only make the next one wait.
         if(streaming&&!started&&!decoder_->hasFrame()&&!renderer_->overlayChanged(view,navigation_.ui(),now)&&now<drawnAt_+500000)return;
@@ -210,6 +242,7 @@ private:
     }
     // Dedicated 250 Hz high-priority controller polling thread while streaming, decoupled from render VSync.
     void inputLoop() {
+        diagnostics::phase="controller";
         init_apartment(apartment_type::multi_threaded);
         opennow_raise_thread_priority(2);
         HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,TIMER_ALL_ACCESS);
@@ -251,7 +284,11 @@ private:
         renderer_->trim();
         // If this outlasts the time the console allows, the saved record ends the session next start.
         if(ending_.joinable())ending_.join();
-        ending_=std::thread([app=std::move(app_),deferral]() mutable {app.reset();if(deferral)deferral.Complete();});
+        ending_=std::thread([app=std::move(app_),deferral]() mutable {
+            diagnostics::phase="suspend";app.reset();
+            try {if(deferral)deferral.Complete();}
+            catch(const hresult_error&){opennow_media_note("APP suspend deferral expired");}
+        });
     }
     std::unique_ptr<Renderer> renderer_;std::unique_ptr<VideoDecoder> decoder_;AudioOutput audio_;
     std::unique_ptr<opennow::App> app_;std::thread ending_;
@@ -265,12 +302,15 @@ private:
     opennow::Device device_;Navigation navigation_;
     bool closed_=false,streaming_=false;std::uint64_t drawnAt_=0;std::pair<int,int> displayMode_{};
 };
-// A crash outside the main loop. The offset finds the line in the symbols of the same build.
+// Only log relative addresses within this executable. Match them against this build's linker map.
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 LONG WINAPI crashed(EXCEPTION_POINTERS* info) {
-    const auto* record=info->ExceptionRecord;char note[128];
-    std::snprintf(note,sizeof(note),"exception 0x%08lx at offset 0x%llx thread %lu",static_cast<unsigned long>(record->ExceptionCode),
-        static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(record->ExceptionAddress)-reinterpret_cast<std::uintptr_t>(&__ImageBase)),GetCurrentThreadId());
+    const auto* record=info->ExceptionRecord;char note[160];
+    const auto base=reinterpret_cast<std::uintptr_t>(&__ImageBase);
+    const auto* headers=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+__ImageBase.e_lfanew);
+    const auto offset=reinterpret_cast<std::uintptr_t>(record->ExceptionAddress)-base;
+    std::snprintf(note,sizeof(note),"exception 0x%08lx XNOW offset=0x%llx thread=%lu phase=%s",static_cast<unsigned long>(record->ExceptionCode),
+        static_cast<unsigned long long>(offset<headers->OptionalHeader.SizeOfImage?offset:0),GetCurrentThreadId(),diagnostics::phase);
     opennow_fatal_note(note);return EXCEPTION_CONTINUE_SEARCH;
 }
 }
@@ -283,7 +323,10 @@ int __stdcall wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     const auto version=Package::Current().Id().Version();char note[64];
     std::snprintf(note,sizeof(note),"APP start %u.%u.%u.%u",version.Major,version.Minor,version.Build,version.Revision);opennow_media_note(note);
     SetUnhandledExceptionFilter(crashed);
-    std::set_terminate([]{opennow_fatal_note("terminate");std::abort();});
+    std::set_terminate([]{
+        char line[128];std::snprintf(line,sizeof(line),"terminate thread=%lu phase=%s",GetCurrentThreadId(),diagnostics::phase);
+        opennow_fatal_note(line);std::abort();
+    });
     try {CoreApplication::Run(make<View>());}
     catch(const hresult_error& e){char text[256];std::snprintf(text,sizeof(text),"hr=0x%08x %s",static_cast<unsigned>(e.code().value),to_string(e.message()).c_str());opennow_fatal_note(text);return 1;}
     catch(const std::exception& e){opennow_fatal_note(e.what());return 1;}

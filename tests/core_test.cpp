@@ -5,6 +5,7 @@
 #include "../xbox/display_modes.hpp"
 #include "../xbox/pad_gate.hpp"
 #include "platform.h"
+#include "vendor/cJSON.h"
 #include "secure_store.hpp"
 #include "stream/audio_playout.hpp"
 #include "stream/input_wire.hpp"
@@ -33,6 +34,22 @@ struct FakeVideo:VideoSink {
 };
 struct FakeAudio:AudioSink {bool start(audio::Receiver&) override {return true;}void stop() override {}};
 template<class F> bool eventually(F f){for(int i=0;i<200;++i){if(f())return true;std::this_thread::sleep_for(std::chrono::milliseconds(5));}return false;}
+// The account refresh worker can parse a reply while the catalog worker is loading a page.
+void concurrentReplies() {
+    constexpr char catalog[]=R"({"data":{"apps":{"items":[],"pageInfo":{"hasNextPage":false}}}})";
+    constexpr char refresh[]=R"({"expires_in":3600})";
+    std::atomic_bool go=false;
+    auto parse=[&](const char* reply,const char* key){
+        while(!go.load())std::this_thread::yield();
+        for(unsigned i=0;i<1000;++i){
+            auto* value=cJSON_ParseWithLengthOpts(reply,std::strlen(reply)+1,nullptr,true);
+            CHECK(cJSON_GetObjectItemCaseSensitive(value,key));
+            cJSON_Delete(value);
+        }
+    };
+    std::thread login(parse,refresh,"expires_in");
+    go=true;parse(catalog,"data");login.join();
+}
 void libraryNavigation() {
     CHECK(artworkUrl("https://img.nvidiagrid.net/apps/example/cover.jpg"));
     CHECK(!artworkUrl("https://example.com/apps/cover.jpg"));
@@ -236,6 +253,6 @@ int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
+    concurrentReplies();libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
     std::puts("core tests passed");
 }

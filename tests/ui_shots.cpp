@@ -85,7 +85,31 @@ Snapshot library() {
     for(unsigned i=0;i<std::size(names);++i){const auto id=std::to_string(i);v.games.push_back({names[i],stores[i%6],"art"+id,i==5?"":"hero"+id,i%3==0});}
     return v;
 }
+// Use a single live renderer across page changes, incomplete artwork and empty snapshots.
+// Static screenshots create a new renderer per screen and never exercise these lifetimes.
+void browse(Canvas& c) {
+    Interface screen(c.d2d.get(),c.write.get());
+    const auto cover=c.art(1,false),hero=c.art(2,true);
+    for(unsigned i=0;i<192;++i) {
+        auto v=library();UiState ui;
+        ui.tab=static_cast<ConsoleTab>((i/12)%4);ui.selected=(i*7)%24;
+        ui.searchOnResults=i%3!=0;ui.settingRow=i%static_cast<unsigned>(Setting::count);
+        v.page=i/48;
+        if(i%12==0){v.catalogLoading=true;v.games.clear();}
+        else if(i%12==1)v.games.resize(1);
+        else if(i%12==8&&ui.tab==ConsoleTab::allGames)ui.dialog=Dialog::details;
+        for(auto& g:v.games){g.hero+=std::to_string(v.page);g.art+=std::to_string(v.page);}
+        const auto wanted=screen.artwork(v,ui);
+        unsigned added=0;
+        for(const auto& url:wanted)if(!screen.hasArt(url)) {
+            screen.addArt(url,url.starts_with("hero")?hero:cover,wanted);
+            if(++added==2)break;
+        }
+        c.d2d->BeginDraw();screen.draw(v,ui,10000000+i*8333);check_hresult(c.d2d->EndDraw());
+    }
+}
 void all(Canvas& c) {
+    browse(c);
     UiState ui;const auto home=library();
     c.shot("01-my-games",home,ui);ui.selected=17;c.shot("02-my-games-lower-row",home,ui);
     ui.tab=ConsoleTab::allGames;ui.selected=3;auto browse=home;browse.catalogMode=CatalogMode::browse;c.shot("03-all-games",browse,ui);c.shot("04-no-artwork",browse,ui,false);
