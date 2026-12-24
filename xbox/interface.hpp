@@ -57,6 +57,8 @@ private:
     void circle(float x,float y,float radius,Color);
     void line(float x1,float y1,float x2,float y2,float thickness,Color);
     void chevron(float x,float y,int direction,Color);
+    void tabIcon(ConsoleTab,float x,float y,Color);
+    void focusRing(Box,float radius);
     void text(std::string_view,Box,const Font&,Color,Align=Align::left);
     float measure(std::string_view,const Font&);
     float glyph(Glyph,float x,float centerY,bool draw);
@@ -72,8 +74,8 @@ private:
     // Screens
     void backdrop(const opennow::Snapshot&,const UiState&);
     void library(const opennow::Snapshot&,const UiState&);
-    void topBar(const opennow::Snapshot&);
-    void dock(const opennow::Snapshot&,const UiState&);
+    void topBar(const opennow::Snapshot&,ConsoleTab);
+    void footer(const opennow::Snapshot&,const UiState&);
     void tile(const opennow::LibraryItem&,Box,bool showOwned);
     void skeleton(float y,unsigned rows,bool featured);
     void gameGrid(const opennow::Snapshot&,const UiState&,bool featured,float y,bool focus);

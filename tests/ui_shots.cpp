@@ -89,6 +89,10 @@ void all(Canvas& c) {
     UiState ui;const auto home=library();
     c.shot("01-my-games",home,ui);ui.selected=17;c.shot("02-my-games-lower-row",home,ui);
     ui.tab=ConsoleTab::allGames;ui.selected=3;auto browse=home;browse.catalogMode=CatalogMode::browse;c.shot("03-all-games",browse,ui);c.shot("04-no-artwork",browse,ui,false);
+    // Give the header a long region name and show both page triggers in the footer.
+    auto middle=browse;middle.page=11;middle.regions={{"US Mountain Northwest",123}};
+    std::snprintf(middle.limits.plan.tier,sizeof(middle.limits.plan.tier),"PERFORMANCE");
+    c.shot("04b-middle-page",middle,ui);
     ui.dialog=Dialog::details;c.shot("05-details",browse,ui);ui.selected=5;c.shot("05b-details-cover-only",browse,ui);ui.selected=3;ui.dialog=Dialog::account;c.shot("06-account",browse,ui);
     ui={};auto v=home;v.games.clear();v.hasNext=false;v.catalogLoading=true;c.shot("07-loading-list",v,ui);
     v.catalogLoading=false;c.shot("08-empty-library",v,ui);v.catalogFailed=true;v.message="GeForce NOW did not answer. Check your connection";c.shot("09-list-failed",v,ui);
