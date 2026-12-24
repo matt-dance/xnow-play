@@ -36,12 +36,13 @@ void libraryNavigation() {
     CHECK(artworkUrl("https://img.nvidiagrid.net/apps/example/cover.jpg"));
     CHECK(!artworkUrl("https://example.com/apps/cover.jpg"));
     CHECK(!artworkUrl("https://img.nvidiagrid.net/apps/../private"));
-    // Console Mode asymmetric grid (2x1 featured hero card at index 0 + 5-column rows) & keyboard.
-    CHECK(consoleGrid::cellOf(0,true).colSpan==2&&consoleGrid::cellOf(1,true).col==2&&consoleGrid::cellOf(4,true).row==1&&consoleGrid::cellOf(4,true).col==0);
-    CHECK(consoleGrid::move(0,12,1,0,true)==1&&consoleGrid::move(0,12,0,1,true)==4);
-    CHECK(consoleGrid::move(4,12,0,-1,true)==0&&consoleGrid::move(5,12,0,-1,true)==0&&consoleGrid::move(6,12,0,-1,true)==1);
-    CHECK(consoleGrid::firstRow(0,true)==0&&consoleGrid::firstRow(8,true)==0&&consoleGrid::firstRow(9,true)==1);
-    CHECK(consoleGrid::move(0,10,0,1,false)==5&&consoleGrid::move(5,10,0,-1,false)==0);
+    // Rows of seven. The wide first game takes two columns, so its row holds six.
+    CHECK(consoleGrid::cellOf(0,true).colSpan==2&&consoleGrid::cellOf(1,true).col==2&&consoleGrid::cellOf(6,true).row==1&&consoleGrid::cellOf(6,true).col==0);
+    CHECK(consoleGrid::move(0,16,1,0,true)==1&&consoleGrid::move(0,16,0,1,true)==6&&consoleGrid::move(5,16,1,0,true)==5);
+    CHECK(consoleGrid::move(6,16,0,-1,true)==0&&consoleGrid::move(7,16,0,-1,true)==0&&consoleGrid::move(8,16,0,-1,true)==1);
+    CHECK(consoleGrid::firstRow(0,true)==0&&consoleGrid::firstRow(12,true)==0&&consoleGrid::firstRow(13,true)==1);
+    CHECK(consoleGrid::move(12,16,0,1,true)==15); // a short last row takes its last game
+    CHECK(consoleGrid::move(0,14,0,1,false)==7&&consoleGrid::move(7,14,0,-1,false)==0);
     CHECK(!std::strcmp(consoleKeyboard::label(1,0),"Q")&&!std::strcmp(consoleKeyboard::label(3,9),"Search"));
 }
 void gamepad() {

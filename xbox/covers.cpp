@@ -9,6 +9,8 @@
 #include <winrt/Windows.Storage.Streams.h>
 
 namespace {
+// NVIDIA's image server scales on request. The originals are up to 4K and over 1 MB each.
+std::string resized(const std::string& url) {return url+(url.find("GAME_BOX_ART")!=url.npos?";f=jpg;w=480":";f=jpg;w=960");}
 bool decode(Cover& cover,const opennow::Response& response) {
     using namespace winrt::Windows::Graphics::Imaging;
     using namespace winrt::Windows::Storage::Streams;
@@ -23,13 +25,14 @@ bool decode(Cover& cover,const opennow::Response& response) {
     auto decoder=BitmapDecoder::CreateAsync(stream).get();
     const auto w=decoder.PixelWidth(),h=decoder.PixelHeight();
     if(!w||!h||w>8192||h>8192||w*h>16000000)return false;
-    // Keep crisp detail for portrait covers (480x640) and widescreen hero backdrops (960x540).
-    const float maxW=w>h?960.f:480.f,maxH=w>h?540.f:640.f;
+    // Sharp at 4K: covers up to 480x680, widescreen artwork up to 960x540.
+    const float maxW=w>h?960.f:480.f,maxH=w>h?540.f:680.f;
     const float scale=std::min({1.f,maxW/w,maxH/h});
     cover.width=std::max(1u,static_cast<unsigned>(w*scale));
     cover.height=std::max(1u,static_cast<unsigned>(h*scale));
     BitmapTransform transform;
     transform.ScaledWidth(cover.width);transform.ScaledHeight(cover.height);
+    transform.InterpolationMode(BitmapInterpolationMode::Fant); // the default picks single pixels
     auto pixels=decoder.GetPixelDataAsync(BitmapPixelFormat::Bgra8,BitmapAlphaMode::Premultiplied,
         transform,ExifOrientationMode::IgnoreExifOrientation,ColorManagementMode::DoNotColorManage).get().DetachPixelData();
     if(pixels.size()!=cover.width*cover.height*4)return false;
@@ -83,11 +86,14 @@ void Covers::run(Worker& self) {
         guard.unlock();
         bool ok=false,again=false;
         if(opennow::artworkUrl(cover.url.c_str())) {
-            const auto response=opennow::Http::request(&self.http,"GET",cover.url.c_str(),nullptr,nullptr,nullptr);
-            again=response.error||response.status>=500||response.status==429;
-            try {if(!self.http.cancelled)ok=decode(cover,response);}
-            catch(const winrt::hresult_error&) {} // unsupported image, keep the title tile
-            catch(const std::bad_alloc&) {}
+            for(const auto& address:{resized(cover.url),cover.url}) {
+                const auto response=opennow::Http::request(&self.http,"GET",address.c_str(),nullptr,nullptr,nullptr);
+                again=response.error||response.status>=500||response.status==429;
+                try {if(!self.http.cancelled)ok=decode(cover,response);}
+                catch(const winrt::hresult_error&) {} // unsupported image, keep the title tile
+                catch(const std::bad_alloc&) {}
+                if(ok||again||self.http.cancelled)break; // otherwise try the original
+            }
         }
         guard.lock();
         const auto url=std::exchange(self.url,{});

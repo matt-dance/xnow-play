@@ -3,9 +3,9 @@
 #include <algorithm>
 #include <array>
 
-// OpenNOW Console Mode asymmetric 5-column grid (2 visible rows; optional 2x1 wide hero card at index 0).
+// Seven covers in a row, two rows at a time. On the first page the first game is two columns wide.
 namespace consoleGrid {
-constexpr unsigned columns=5,visibleRows=2;
+constexpr unsigned columns=7,visibleRows=2;
 struct Cell { unsigned row=0,col=0,colSpan=1; };
 
 inline Cell cellOf(unsigned index,bool featured) noexcept {

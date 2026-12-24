@@ -459,7 +459,7 @@ struct App::Worker {
         catch(const std::exception& e){opennow_media_note((std::string("WORKER failed: ")+e.what()).c_str());}
         stream.stop();
         try {endSession();} catch(const std::exception&) {cleanupPending=true;nextCleanup=0;}
-        failure="Something went wrong in the app. Press B to go back to your games";
+        failure="The app ran into a problem and had to stop what it was doing";
         show(Screen::error,failure.c_str());
         return false;
     }

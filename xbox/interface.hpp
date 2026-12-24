@@ -52,7 +52,8 @@ private:
     void fill(Box,float radius,Color);
     void stroke(Box,float radius,float thickness,Color);
     void gradient(Box,float radius,Color top,Color bottom,float start=0); // starts this far down the box
-    void picture(ID2D1Bitmap1*,Box,float radius,float opacity);
+    void picture(ID2D1Bitmap1*,Box,float radius,float opacity); // fills the box, cropping what does not fit
+    void artwork(ID2D1Bitmap1*,Box,float radius,float opacity); // never crops
     void circle(float x,float y,float radius,Color);
     void line(float x1,float y1,float x2,float y2,float thickness,Color);
     void chevron(float x,float y,int direction,Color);
@@ -92,7 +93,7 @@ private:
     winrt::com_ptr<ID2D1SolidColorBrush> brush_;winrt::com_ptr<ID2D1BitmapBrush1> pictureBrush_;
     winrt::com_ptr<ID2D1StrokeStyle> round_;
     std::map<std::array<float,9>,winrt::com_ptr<ID2D1LinearGradientBrush>> gradients_;
-    Font large_,headline_,title_,item_,label_,small_,strongSmall_,key_,body_,note_,tile_,wideTile_,code_;
+    Font large_,headline_,title_,item_,label_,small_,strongSmall_,key_,body_,note_,code_;
     std::map<std::string,Art> art_;
     // Motion
     std::uint64_t now_=0,last_=0,loadingSince_=0,openedAt_=0,backdropAt_=0;

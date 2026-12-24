@@ -2,6 +2,7 @@
 // Draws every screen of the Xbox interface on a PC with made-up games and saves them as PNG, to look at in CI:
 // ui-shots <directory>. Fails when a screen cannot be drawn.
 #include "../xbox/interface.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <d3d11.h>
@@ -31,11 +32,13 @@ struct Canvas {
         check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,__uuidof(IWICImagingFactory),images.put_void()));
     }
     com_ptr<ID2D1Bitmap1> art(unsigned seed,bool hero) {
-        const unsigned w=hero?960:480,h=hero?540:640;std::vector<std::uint8_t> p(w*h*4);
+        const unsigned w=hero?960:480,h=hero?540:679;std::vector<std::uint8_t> p(w*h*4);
         for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
             const float u=static_cast<float>(x)/w,v=static_cast<float>(y)/h,ring=std::sin((std::hypot(u-.6f,v-.35f)*9+seed)*2);
             const auto part=[&](float phase){return static_cast<std::uint8_t>(std::fmin(255.f,std::fmax(0.f,(.45f+.35f*std::sin(seed*1.7f+phase+u*1.5f+v)+.12f*ring)*255*(1.15f-v*.5f))));};
             auto* at=&p[(y*w+x)*4];at[0]=part(4);at[1]=part(2);at[2]=part(0);at[3]=255;
+            // A line close to the edge shows at a glance when a screen cuts artwork off.
+            const unsigned edge=std::min({x,y,w-1-x,h-1-y});if(edge>=12&&edge<18)at[0]=at[1]=at[2]=235;
         }
         const D2D1_BITMAP_PROPERTIES1 how{{DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED},96,96,D2D1_BITMAP_OPTIONS_NONE,nullptr};
         com_ptr<ID2D1Bitmap1> bitmap;check_hresult(d2d->CreateBitmap({w,h},p.data(),w*4,&how,bitmap.put()));return bitmap;
@@ -77,21 +80,21 @@ Snapshot library() {
     v.limits.device.console=Console::seriesS;v.limits.plan.loaded=true;std::snprintf(v.limits.plan.tier,sizeof(v.limits.plan.tier),"ULTIMATE");v.limits.plan.remainingMinutes=4321;
     v.regions={{"US Central",23},{"US East",41}};
     const char* names[]={"Starfield","Halo Infinite","Cyberpunk 2077","The Witcher 3: Wild Hunt - Complete Edition","Forza Horizon 5","Control","Hades II","Sea of Thieves",
-        "Warhammer 40,000: Space Marine 2 - Ultra Edition","Baldur's Gate 3","No Man's Sky","Pok\xC3\xA9 \xC3\x89lan","Diablo IV","Satisfactory"};
+        "Warhammer 40,000: Space Marine 2 - Ultra Edition","Baldur's Gate 3","No Man's Sky","Pok\xC3\xA9 \xC3\x89lan","Diablo IV","Satisfactory","Path of Exile 2","Fortnite","Elden Ring","Valheim","Palworld","Stardew Valley","Factorio","Hollow Knight","Destiny 2","Apex Legends"};
     const char* stores[]={"Xbox","Steam","Epic Games Store","GOG","Ubisoft Connect","Battle.net"};
-    for(unsigned i=0;i<std::size(names);++i){const auto id=std::to_string(i);v.games.push_back({names[i],stores[i%6],"art"+id,"hero"+id,i%3==0});}
+    for(unsigned i=0;i<std::size(names);++i){const auto id=std::to_string(i);v.games.push_back({names[i],stores[i%6],"art"+id,i==5?"":"hero"+id,i%3==0});}
     return v;
 }
 void all(Canvas& c) {
     UiState ui;const auto home=library();
-    c.shot("01-my-games",home,ui);ui.selected=8;c.shot("02-my-games-lower-row",home,ui);
+    c.shot("01-my-games",home,ui);ui.selected=17;c.shot("02-my-games-lower-row",home,ui);
     ui.tab=ConsoleTab::allGames;ui.selected=3;auto browse=home;browse.catalogMode=CatalogMode::browse;c.shot("03-all-games",browse,ui);c.shot("04-no-artwork",browse,ui,false);
-    ui.dialog=Dialog::details;c.shot("05-details",browse,ui);ui.dialog=Dialog::account;c.shot("06-account",browse,ui);
+    ui.dialog=Dialog::details;c.shot("05-details",browse,ui);ui.selected=5;c.shot("05b-details-cover-only",browse,ui);ui.selected=3;ui.dialog=Dialog::account;c.shot("06-account",browse,ui);
     ui={};auto v=home;v.games.clear();v.hasNext=false;v.catalogLoading=true;c.shot("07-loading-list",v,ui);
     v.catalogLoading=false;c.shot("08-empty-library",v,ui);v.catalogFailed=true;v.message="GeForce NOW did not answer. Check your connection";c.shot("09-list-failed",v,ui);
     ui.tab=ConsoleTab::search;v.catalogFailed=false;c.shot("10-search",v,ui);
     v=home;v.catalogMode=CatalogMode::search;v.searchQuery="WITCHER";ui.searchInput="WITCHER";ui.keyRow=3;ui.keyCol=9;c.shot("11-search-results",v,ui);
-    ui.searchOnResults=true;ui.selected=6;c.shot("12-search-browse",v,ui);
+    ui.searchOnResults=true;ui.selected=9;c.shot("12-search-browse",v,ui);
     v.games.clear();ui.searchOnResults=false;v.hasNext=false;c.shot("13-search-nothing",v,ui);
     ui={};ui.tab=ConsoleTab::settings;c.shot("14-settings",home,ui);ui.settingRow=6;c.shot("15-settings-sync",home,ui);
     v=home;v.limits.device.display120=v.limits.device.vrr=false;v.preferences.sync=SyncMode::vsync;v.preferences.fps=60;v.regions.clear();v.measuring=true;ui.settingRow=9;c.shot("16-settings-60hz",v,ui);
