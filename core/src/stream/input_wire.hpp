@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Keyboard and mouse wire formats adapted from OpenNOW Android StreamInputEncoder.kt, MIT, Copyright (c) 2025 Zortos (assets/licenses/OpenNOW-Android.txt).
+// Keyboard and mouse wire formats adapted from OpenNOW Android StreamInputEncoder.kt, MIT, Copyright (c) 2025 Zortos (licenses/OpenNOW-Android.txt).
 // Gamepad events, sensitivity and haptic decoding adapted from OpenNOW native streamer, same MIT notice.
 #pragma once
 #include "../input/gamepad.hpp"

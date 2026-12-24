@@ -266,7 +266,7 @@ int __stdcall wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     // LocalState is where Device Portal's file explorer finds the log.
     opennow_set_paths(to_string(Windows::Storage::ApplicationData::Current().LocalFolder().Path()).c_str(),
                       to_string(Package::Current().InstalledLocation().Path()).c_str());
-    opennow_open_log("opennow.log",0);
+    opennow_open_log("xnow.log",0);
     const auto version=Package::Current().Id().Version();char note[64];
     std::snprintf(note,sizeof(note),"APP start %u.%u.%u.%u",version.Major,version.Minor,version.Build,version.Revision);opennow_media_note(note);
     SetUnhandledExceptionFilter(crashed);

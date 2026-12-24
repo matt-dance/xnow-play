@@ -901,7 +901,7 @@ RecoveryResult Cloud::recover(const char* jwt,const char* device,std::uint64_t n
         // Since 2026-10-27 only browser-identity seats get a WebRTC streamer. A seat created
         // with the old native identity (0.3.1 and earlier) never sends an SDP offer after RESUME.
         const char* platform=str(request,"clientPlatformName");
-        if(*platform&&!(std::strlen(platform)==7&&containsInsensitive(platform,"BROWSER")))return failed("This session was started by an older OpenNOW version and cannot stream. Stop it explicitly to launch again");
+        if(*platform&&!(std::strlen(platform)==7&&containsInsensitive(platform,"BROWSER")))return failed("This session was started by another GeForce NOW app and cannot continue here. End it there to start a game");
         Session baseline=hasRetained?saved:Session{};if(!hasRetained){baseline.settings=settings;baseline.audioChannels=audioChannels;}
         if(const char* error=acceptedProfile(session,baseline,hasRetained,audioChannels,nullptr,session_))return failed(error);
     } else {

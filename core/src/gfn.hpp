@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Device authorization flow adapted from OpenNOW-Switch (MIT, see licenses/).
+// Device authorization flow adapted from OpenNOW-Switch (MIT, licenses/OpenNOW-Switch.txt).
 #pragma once
 #include <cstddef>
 #include <cstdint>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// ServerControl formats adapted from OpenNOW native streamer, MIT, Copyright (c) 2025 Zortos (assets/licenses/OpenNOW-Android.txt).
+// ServerControl formats adapted from OpenNOW native streamer, MIT, Copyright (c) 2025 Zortos (licenses/OpenNOW-Android.txt).
 #pragma once
 #include <cstddef>
 #include <cstdint>

@@ -27,7 +27,7 @@ bool write(const char* path, const void* data, std::size_t size) noexcept try {
     const std::string temporary = std::string(path) + ".tmp";
 #ifdef _WIN32
     DATA_BLOB plain{static_cast<DWORD>(size), static_cast<BYTE*>(const_cast<void*>(data))}, sealed{};
-    if (!CryptProtectData(&plain, L"OpenNOW", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &sealed)) {
+    if (!CryptProtectData(&plain, L"XNOW", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &sealed)) {
         char note[96]; std::snprintf(note, sizeof(note), "STORE seal failed error=%lu; nothing saved", GetLastError());
         opennow_media_note(note); return false; // never fall back to plain text
     }

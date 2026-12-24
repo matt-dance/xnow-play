@@ -66,13 +66,13 @@ int main(int argc,char** argv) {
         else if(a=="--state"&&i+1<argc)root=argv[++i];
         else if(a=="--regions")listRegions=true;
         else if((a=="--height"||a=="--fps"||a=="--mbps"||a=="--codec"||a=="--region"||a=="--console")&&i+1<argc)changes.emplace_back(a,argv[++i]);
-        else {std::cout<<"usage: opennow-cli [--game NAME] [--seconds N] [--state DIR] [--regions]\n       [--height 720|1080|1440] [--fps 30|60|120] [--mbps 5-100] [--codec auto|h264|hevc] [--region NAME|auto] [--console s|x]\nSettings are remembered. Run from the repository root. Lists your library, or streams the first game whose title contains NAME to DIR/video.h264 or .hevc.\n";return a=="--help"?0:2;}
+        else {std::cout<<"usage: xnow-cli [--game NAME] [--seconds N] [--state DIR] [--regions]\n       [--height 720|1080|1440] [--fps 30|60|120] [--mbps 5-100] [--codec auto|h264|hevc] [--region NAME|auto] [--console s|x]\nSettings are remembered. Run from the repository root. Lists your library, or streams the first game whose title contains NAME to DIR/video.h264 or .hevc.\n";return a=="--help"?0:2;}
     }
     std::filesystem::create_directories(root);
 #ifndef _WIN32
     ::chmod(root.c_str(),0700);
 #endif
-    opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("opennow.log",1);
+    opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("xnow.log",1);
     std::signal(SIGINT,[](int){interrupted=1;});
     FileVideo video(root);FileAudio audio(root+"/audio.pcm");
     Device console;for(const auto& [key,value]:changes)if(key=="--console")console.console=value=="s"?Console::seriesS:Console::seriesX;

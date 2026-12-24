@@ -9,3 +9,4 @@ out/
 *.h264
 *.pcm
 state/
+HANDOFF.local.md

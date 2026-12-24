@@ -327,7 +327,7 @@ void Interface::dock(const Snapshot& v,const UiState& ui) {
         text(names[i],{b.x,b.y,b.w,b.h-2},on?strongSmall_:small_,on?shell:ink,Align::center);
     }
     std::vector<Hint> does,moves;const bool games=!v.games.empty()&&!v.catalogLoading;
-    const auto pages=[&]{if(!games)return;std::vector<Glyph> g;if(v.page)g.push_back(Glyph::lt);if(v.hasNext)g.push_back(Glyph::rt);if(!g.empty())moves.push_back({g,"Page "+number(static_cast<int>(v.page+1))});};
+    const auto pages=[&]{if(!games)return;std::vector<Glyph> g;if(v.page)g.push_back(Glyph::lt);if(v.hasNext)g.push_back(Glyph::rt);if(!g.empty())moves.push_back({g,v.page?"Page "+number(static_cast<int>(v.page+1)):"Next page"});};
     if(ui.tab==ConsoleTab::settings) {
         does={{{Glyph::a},"Change"},{{Glyph::x},"Measure delay"}};moves={{{Glyph::b},"Back"}};
     } else if(searching(ui)) {

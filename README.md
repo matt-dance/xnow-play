@@ -1,19 +1,26 @@
-# OpenNOW for Xbox
+# XNOW
 
-An unofficial GeForce NOW client for Xbox Series X|S in Dev Mode, built around the controller and low input delay.
+XNOW ("Xbox Open Now") is an unofficial GeForce NOW client for Xbox Series X|S in Dev Mode, built around the
+controller and low input delay. You need your own GeForce NOW account and a console in Dev Mode.
 
-Not affiliated with NVIDIA or Microsoft. It identifies itself to GeForce NOW as a Windows browser, as the other
-OpenNOW clients do, so use it at your own account's risk.
+> XNOW is a separate project. It builds on code from [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW), whose
+> authors neither make nor support it. It is not affiliated with NVIDIA or Microsoft either.
+>
+> It identifies itself to GeForce NOW as a Windows browser, as OpenNOW clients do, which NVIDIA's terms may not
+> allow. You use it at your own account's risk.
+
+**Status: early testing.** It has been tried on one Xbox Series S.
 
 ## Install on the console
 
 1. Put the console in [Dev Mode](https://learn.microsoft.com/windows/uwp/xbox-apps/devkit-activation) and note the
    address Dev Home shows for remote access.
-2. Download `OpenNOWXbox-<n>` from the latest successful run under **Actions** and unzip it.
+2. Download `XNOW-<n>` from the latest successful run under **Actions** and unzip it.
 3. Open `https://<console address>:11443` in a browser, choose **Add** on the Home page, select
-   `OpenNOWXbox.msix`, then add the `VCLibs` file as a dependency.
-4. Start **OpenNOW** from Dev Home. Builds up to 18 are listed as **OpenNOW Xbox Test**. A newer build installs over
-   the old one and keeps your sign-in.
+   `XNOW.msix`, then add the `VCLibs` file as a dependency.
+4. Start **XNOW** from Dev Home. A newer build installs over the old one and keeps your sign-in.
+
+Builds up to 20 were a separate app called OpenNOW. Remove that one and sign in to XNOW once.
 
 ## Controls
 
@@ -60,12 +67,12 @@ that have not been measured on hardware yet.
 - **VRR**: least delay, because each frame is shown when it is ready. Unless VRR is on in the TV and in the console's
   settings, the picture can tear.
 
-**Logs:** in Device Portal, open File Explorer > LocalAppData > OpenNOW.Xbox.Test > LocalState > `opennow.log`.
-`opennow.log.prev` is the run before. Logs leave out tokens, session IDs and addresses.
+**Logs:** in Device Portal, open File Explorer > LocalAppData > XNOW > LocalState > `xnow.log`.
+`xnow.log.prev` is the run before. Logs leave out tokens, session IDs and addresses.
 
 ## Try the core on a Mac
 
-`opennow-cli` runs the same sign-in, launch and transport code and saves the received video.
+`xnow-cli` runs the same sign-in, launch and transport code and saves the received video.
 
 ```sh
 git clone https://github.com/microsoft/vcpkg .vcpkg && .vcpkg/bootstrap-vcpkg.sh -disableMetrics
@@ -73,10 +80,10 @@ brew install cmake ninja pkgconf
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVCPKG_TARGET_TRIPLET=arm64-osx-release \
   -DCMAKE_TOOLCHAIN_FILE=.vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build build && ctest --test-dir build --output-on-failure
-build/opennow-cli                        # sign in, then list your library
-build/opennow-cli --game "slime rancher" --seconds 30  # stream one game to state/video.h264
-build/opennow-cli --regions              # data centers and their delay
-build/opennow-cli --height 1440 --fps 120 --mbps 75   # remembered for the next game
+build/xnow-cli                        # sign in, then list your library
+build/xnow-cli --game "slime rancher" --seconds 30  # stream one game to state/video.h264
+build/xnow-cli --regions              # data centers and their delay
+build/xnow-cli --height 1440 --fps 120 --mbps 75   # remembered for the next game
 ffplay state/video.h264
 ```
 
@@ -87,7 +94,7 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 - `core/src`, `core/libpeer`: sign-in, catalog, sessions, signaling and WebRTC, from
   [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) at `403a630`. The first commit has those files
   unmodified, so `git diff efbc5b2 -- core` shows every change. `app.cpp`, `platform.*`, `secure_store.*` and
-  `stream/media.*` are new here.
+  `stream/media.*` are new here. The code keeps the `opennow` namespace so it stays easy to compare with OpenNOW.
 - `core/compat/win`: small stand-ins for the POSIX headers.
 - `xbox`: the UWP app (Direct3D 11, FFmpeg D3D11VA, XAudio2).
 - `vcpkg-overlays/ffmpeg`: from [moonlight-xbox](https://github.com/TheElixZammuto/moonlight-xbox), whose decoder
@@ -98,11 +105,22 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 - Up to 1440p120 SDR, stereo. 4K and HDR need NVIDIA's native protocol, which is not ported yet.
 - No keyboard or mouse.
 - One controller.
-- If the console resets its graphics driver while the app runs, the app has to be started again.
 - Plans whose queue shows ads cannot start a game, because the app does not play them.
 - If the app is killed, it retries cleanup of its recorded session when the owner signs back in.
   It does not stop sessions discovered on other devices.
 
-## License
+## Contributing
 
-[GPL-3.0-or-later](LICENSE), like both projects it builds on. Notices are in `licenses/`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [development guide](docs/DEVELOPMENT.md). Report security problems as
+described in [SECURITY.md](SECURITY.md).
+
+## Credits and license
+
+XNOW exists because of [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW),
+[OpenNOW-Switch](https://github.com/OpenCloudGaming/OpenNOW-Switch),
+[OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) and
+[moonlight-xbox](https://github.com/TheElixZammuto/moonlight-xbox). What came from where is listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+XNOW is licensed under [GPL-3.0-or-later](LICENSE). GeForce NOW and Xbox are trademarks of their owners. Game artwork
+is loaded from NVIDIA while the app runs and is not part of this repository.

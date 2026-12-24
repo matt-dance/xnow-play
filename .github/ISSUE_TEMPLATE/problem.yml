@@ -1,0 +1,25 @@
+name: Problem
+description: Something does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not attach `account.bin` or `session.bin`. They hold your NVIDIA login."
+  - type: input
+    id: build
+    attributes: { label: Build number, placeholder: "21" }
+    validations: { required: true }
+  - type: dropdown
+    id: console
+    attributes: { label: Console, options: [Xbox Series S, Xbox Series X, Other, Desktop test tool] }
+    validations: { required: true }
+  - type: input
+    id: display
+    attributes: { label: TV and settings, placeholder: "120 Hz, VRR on, 1440p at 120 FPS, HEVC, Display sync: VSync" }
+  - type: textarea
+    id: what
+    attributes: { label: "What did you do, and what happened?", description: "Name the game if it happened in one." }
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes: { label: End of xnow.log, description: "The README explains where to find it.", render: text }

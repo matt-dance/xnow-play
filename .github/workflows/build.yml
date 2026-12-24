@@ -71,7 +71,7 @@ jobs:
         if: matrix.name == 'xbox'
         run: |
           # Dev Mode consoles accept any self-signed certificate; it only has to match the manifest's publisher.
-          $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=OpenNOW Xbox Test' -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}')
+          $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=XNOW' -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}')
           $password = [guid]::NewGuid().ToString()
           Export-PfxCertificate -Cert $cert -FilePath "$env:RUNNER_TEMP\test.pfx" -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
           cmake --build build --config Release --parallel -- /p:GenerateAppxPackageOnBuild=true /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxBundle=Never `
@@ -83,12 +83,12 @@ jobs:
           if (!$package) { throw 'No package was produced' }
           Add-Type -A System.IO.Compression.FileSystem
           $names = [IO.Compression.ZipFile]::OpenRead($package.FullName).Entries.FullName; $names
-          foreach ($need in 'OpenNOWXbox.exe', 'cacert.pem', 'AppxManifest.xml', 'AppxSignature.p7x') { if ($names -notcontains $need) { throw "Package is missing $need" } }
+          foreach ($need in 'XNOW.exe', 'cacert.pem', 'LICENSES.txt', 'AppxManifest.xml', 'AppxSignature.p7x') { if ($names -notcontains $need) { throw "Package is missing $need" } }
           $zip = [IO.Compression.ZipFile]::OpenRead($package.FullName)
           $manifest = [IO.StreamReader]::new($zip.GetEntry('AppxManifest.xml').Open()).ReadToEnd()
           if ($manifest -notmatch 'MinVersion="10\.0\.17763\.0"') { throw 'The build raised the minimum system version' }
           New-Item -ItemType Directory upload | Out-Null
-          Copy-Item $package.FullName upload\OpenNOWXbox.msix
+          Copy-Item $package.FullName upload\XNOW.msix
           Get-ChildItem out -Recurse -Include *VCLibs*.appx, *VCLibs*.msix | Where-Object FullName -match '\\x64\\' | Copy-Item -Destination upload
       - uses: actions/upload-artifact@v4
         if: matrix.name == 'core-tests' && !cancelled()
@@ -99,6 +99,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.name == 'xbox'
         with:
-          name: OpenNOWXbox-${{ github.run_number }}
+          name: XNOW-${{ github.run_number }}
           path: upload
           if-no-files-found: error

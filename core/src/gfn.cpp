@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Adapted from OpenNOW-Switch gfn/authentication.cpp, MIT (upstream-lock.json).
+// Adapted from OpenNOW-Switch gfn/authentication.cpp, MIT (licenses/OpenNOW-Switch.txt).
 #include "gfn.hpp"
 #include "platform.h"
 #include "secure_store.hpp"
@@ -222,7 +222,7 @@ void Login::begin(const char* deviceId, std::uint64_t now) noexcept {
     char id[256];
     if (!encodeForm(deviceId,id,sizeof(id)) || !deviceId[0]) { fail("Invalid device identity"); return; }
     char body[1024];
-    std::snprintf(body,sizeof(body),"client_id=%s&scope=openid%%20consent%%20email%%20tk_client%%20age&device_id=%s&display_name=OpenNOW%%20Xbox&idp_id=%s",clientId,id,providerId);
+    std::snprintf(body,sizeof(body),"client_id=%s&scope=openid%%20consent%%20email%%20tk_client%%20age&device_id=%s&display_name=XNOW%%20on%%20Xbox&idp_id=%s",clientId,id,providerId);
     auto r = request_(context_,"POST","https://login.nvidia.com/device/authorize",body,nullptr,deviceId);
     if (r.error) { fail(r.error); return; }
     if (r.status != 200) { char msg[128]; std::snprintf(msg,sizeof(msg),"NVIDIA authorization returned HTTP %ld",r.status); fail(msg); return; }

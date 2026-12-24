@@ -13,7 +13,7 @@ vcpkg_from_github(
 )
 file(WRITE "${SOURCE_PATH}/framework/CMakeLists.txt" "# empty placeholder")
 
-# OpenNOW Xbox: WebRTC needs DTLS-SRTP (RFC 5764), which mbedTLS ships disabled.
+# XNOW: WebRTC needs DTLS-SRTP (RFC 5764), which mbedTLS ships disabled.
 vcpkg_replace_string("${SOURCE_PATH}/include/mbedtls/mbedtls_config.h"
     "//#define MBEDTLS_SSL_DTLS_SRTP" "#define MBEDTLS_SSL_DTLS_SRTP")
 
