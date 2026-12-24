@@ -14,6 +14,7 @@ struct Game { char id[96]{}, title[160]{}, store[48]{}, art[160]{}, hero[160]{};
     unsigned char catalogFeatures=0; signed char catalogHdr=-1; char catalogHdrKey[40]{}; };
 enum class CloudState { idle, loading, catalog, starting, queued, ready, failed };
 enum class CatalogSource { browse, library };
+enum class SessionCheck { unknown, running, over };
 enum class RecoveryResult { none, pending, conflict, failed };
 constexpr unsigned catalogPageSize=24;
 constexpr unsigned catalogMaxPages=128;
@@ -89,6 +90,8 @@ public:
     RecoveryResult recover(const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2,const Session* retained=nullptr,bool allowRetainedResume=true,const Game* requested=nullptr) noexcept;
     void tick(const char* jwt,const char* device,std::uint64_t now) noexcept;
     bool stop(const char* jwt,const char* device) noexcept;
+    // Asks NVIDIA whether the current session still exists, without changing anything here.
+    SessionCheck checkSession(const char* jwt,const char* device) noexcept;
     // The queued session's current ad, or an empty id when none is listed.
     const QueueAd& queueAd() const noexcept {return ad_;}
     // Reports an ad event for the current session. A refused report leaves the launch as it was

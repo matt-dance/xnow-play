@@ -22,17 +22,21 @@ opennow::Device detectDevice() {
         if(id==0x2F7A3DFF||id==0xDE8A5661)device.console=opennow::Console::seriesX; // retail, devkit
     }
     unsigned modes=0;device.display120=false;
-    if(const auto hdmi=HdmiDisplayInformation::GetForCurrentView()) // null on a PC
-        for(const auto& m:hdmi.GetSupportedDisplayModes()){++modes;device.display120|=fast(m);}
+    try {
+        if(const auto hdmi=HdmiDisplayInformation::GetForCurrentView()) // null on a PC
+            for(const auto& m:hdmi.GetSupportedDisplayModes()){++modes;device.display120|=fast(m);}
+    } catch(const winrt::hresult_error&) {} // the TV is changing modes
     const auto size=displaySize();char note[160];
     std::snprintf(note,sizeof(note),"DEVICE %s id=0x%08lx display=%ux%u modes=%u 120Hz=%d",opennow::consoleName(device.console),static_cast<unsigned long>(info.deviceId),size.width,size.height,modes,device.display120);
     opennow_media_note(note);return device;
 }
 DisplaySize displaySize() {
     DisplaySize size;
-    if(const auto hdmi=HdmiDisplayInformation::GetForCurrentView())if(const auto m=hdmi.GetCurrentDisplayMode()) {
-        size.width=std::clamp(m.ResolutionWidthInRawPixels(),1920u,3840u);size.height=std::clamp(m.ResolutionHeightInRawPixels(),1080u,2160u);
-    }
+    try {
+        if(const auto hdmi=HdmiDisplayInformation::GetForCurrentView())if(const auto m=hdmi.GetCurrentDisplayMode()) {
+            size.width=std::clamp(m.ResolutionWidthInRawPixels(),1920u,3840u);size.height=std::clamp(m.ResolutionHeightInRawPixels(),1080u,2160u);
+        }
+    } catch(const winrt::hresult_error&) {}
     return size;
 }
 void matchDisplay(int fps,int height) try {

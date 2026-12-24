@@ -206,6 +206,29 @@ struct App::Worker {
         if(had){forgetRecord();opennow_media_note("SESSION ended");}
         return true;
     }
+    // A stream also ends when the user quits the game inside it, which is not an error. When the way it ended
+    // does not tell, NVIDIA knows whether the session is over. It may need a moment to notice.
+    bool gameOver() {
+        if(!stream.pictureSeen())return false;
+        if(stream.closedByServer())return true;
+        for(int tries=0;tries<4&&!quit;++tries) {
+            if(tries) {
+                std::unique_lock g(lock);wakeCv.wait_for(g,services_.clockUs?std::chrono::milliseconds(1):std::chrono::milliseconds(1000),[this]{return quit.load();});
+            }
+            const auto check=cloud.checkSession(login.cloudToken(),device);
+            if(check!=SessionCheck::running)return check==SessionCheck::over;
+        }
+        return false;
+    }
+    void finishStream() {
+        const std::string status=stream.status();const bool seen=stream.pictureSeen(),timeRanOut=stream.timeRanOut();
+        show(Screen::ending,"Returning to your games...");
+        const bool over=gameOver();stream.stop();
+        if(over&&timeRanOut)failure="GeForce NOW ended the session because its time was up, or because nobody was playing";
+        else if(!over)failure=seen?"The connection to the game was lost. Check your network, then start the game again":"Could not connect to the game ("+status+")";
+        opennow_media_note(over?"GAME over":"GAME connection lost");
+        endSession();
+    }
     void endLeftover() {
         std::vector<unsigned char> bytes;SessionRecord r;
         if(!secureStore::read(opennow_storage_file("session.bin"),bytes,sizeof(r)))return;
@@ -367,8 +390,8 @@ struct App::Worker {
             Rumble r;if(stream.takeRumble(r)){std::lock_guard g(lock);rumble=r;}
         }
         if(stream.failed()) {
-            failure=stream.status();opennow_media_note(("STREAM ended: "+failure).c_str());
-            stream.stop();endSession();
+            opennow_media_note((std::string("STREAM ended: ")+stream.status()).c_str());
+            finishStream();
         }
         publish(now);
         return busy;
@@ -430,6 +453,16 @@ struct App::Worker {
         gamesShown=shown;view.games.resize(lib.count);
         for(unsigned i=0;i<lib.count;++i)view.games[i]=item(lib.games[i]);
     }
+    // One failed step must not close the app: end the game, say so, and carry on.
+    bool guardedStep() {
+        try {return step();}
+        catch(const std::exception& e){opennow_media_note((std::string("WORKER failed: ")+e.what()).c_str());}
+        stream.stop();
+        try {endSession();} catch(const std::exception&) {cleanupPending=true;nextCleanup=0;}
+        failure="Something went wrong in the app. Press B to go back to your games";
+        show(Screen::error,failure.c_str());
+        return false;
+    }
     void run() {
         opennow_raise_thread_priority(1);
         const auto id=newDeviceId();
@@ -438,7 +471,7 @@ struct App::Worker {
         login.restore(device,clockUs()/1000000);
         while(!quit) {
             wake.consume();
-            const bool busy=step();
+            const bool busy=guardedStep();
             if(quit)break;
             if(stream.active()) {
                 if(!busy)stream.wait(2,wake.handle());

@@ -130,6 +130,9 @@ const char* peer_connection_state_to_string(PeerConnectionState state);
 
 PeerConnectionState peer_connection_get_state(PeerConnection* pc);
 
+/* Nonzero when the data channels closed because this side could not take in what arrived. */
+int peer_connection_receive_failed(PeerConnection* pc);
+
 void* peer_connection_get_sctp(PeerConnection* pc);
 
 PeerConnection* peer_connection_create(PeerConfiguration* config);

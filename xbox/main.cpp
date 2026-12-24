@@ -12,6 +12,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -22,6 +24,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Gaming.Input.h>
 #include <winrt/Windows.Storage.h>
+#include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 using namespace winrt;
@@ -54,6 +57,14 @@ Pad readPad(int deadzone) noexcept {
 void vibrate(const Gamepad& device,const GamepadVibration& v) noexcept {
     try {if(device)device.Vibration(v);} catch(const hresult_error&) {}
 }
+// Whether the console was about to close the app for using too much memory.
+void noteMemory(const char* when) noexcept {
+    try {
+        using Windows::System::MemoryManager;constexpr double mb=1024.0*1024;char note[96];
+        std::snprintf(note,sizeof(note),"MEMORY %s: %.0f of %.0f MB",when,MemoryManager::AppMemoryUsage()/mb,MemoryManager::AppMemoryUsageLimit()/mb);
+        opennow_media_note(note);
+    } catch(const hresult_error&) {}
+}
 struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
     IFrameworkView CreateView() {return *this;}
     void Initialize(const CoreApplicationView& view) {
@@ -63,14 +74,12 @@ struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
         });
         CoreApplication::Resuming([this](auto&&,auto&&){resumed_=true;});
         inputWake_=CreateEventExW(nullptr,nullptr,0,EVENT_MODIFY_STATE|SYNCHRONIZE);
-        renderer_=std::make_unique<Renderer>();
-        decoder_=std::make_unique<VideoDecoder>(renderer_->device());
+        createRenderer();
     }
     void SetWindow(const CoreWindow& window) {
-        window.Closed([this](auto&&,auto&&){closed_=true;});
+        window.Closed([this](auto&&,auto&&){opennow_media_note("APP window closed");closed_=true;});
         window.PointerCursor(nullptr);
-        const auto size=displaySize();
-        renderer_->attach(reinterpret_cast<::IUnknown*>(get_abi(window)),size.width,size.height);
+        window_=window;attachRenderer();
         startApp();
     }
     void Load(const hstring&) {}
@@ -89,7 +98,7 @@ struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
             dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
             if(suspending_.exchange(false))suspend();
             if(resumed_.exchange(false)&&!app_)startApp();
-            if(app_)step();
+            if(app_)guardedStep();
             else std::this_thread::sleep_for(std::chrono::milliseconds(16)); // suspended: nothing may be drawn
         }
         stopInputThread();
@@ -97,6 +106,48 @@ struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
         app_.reset();
     }
 private:
+    void createRenderer() {
+        renderer_=std::make_unique<Renderer>();
+        decoder_=std::make_unique<VideoDecoder>(renderer_->device());
+    }
+    void attachRenderer() {
+        const auto size=displaySize();
+        renderer_->attach(reinterpret_cast<::IUnknown*>(get_abi(window_)),size.width,size.height);
+    }
+    // Drawing can fail for a moment while the TV changes modes, and for good when the graphics device is lost.
+    // Neither may close the app.
+    void guardedStep() {
+        constexpr HRESULT recreateTarget=static_cast<HRESULT>(0x8899000C); // D2DERR_RECREATE_TARGET
+        HRESULT code=S_OK;
+        try {
+            step();failingSince_=0;
+            if(rebuilds_&&opennow_clock_us()-rebuiltAt_>60000000)rebuilds_=0;
+            return;
+        } catch(...) {code=to_hresult();}
+        const auto now=opennow_clock_us();const bool lost=renderer_->deviceLost();
+        if(!failingSince_) {
+            failingSince_=now;char note[96];
+            std::snprintf(note,sizeof(note),"RENDER failed hr=0x%08x device lost=%d",static_cast<unsigned>(code),lost?1:0);opennow_media_note(note);
+        }
+        if(lost||code==recreateTarget||now-failingSince_>5000000)rebuild();
+        else std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    void rebuild() {
+        if(++rebuilds_>3)throw hresult_error(DXGI_ERROR_DEVICE_REMOVED,L"The graphics device keeps failing");
+        opennow_media_note("RENDER starting again");
+        stopInputThread();
+        if(ending_.joinable())ending_.join();
+        app_.reset(); // ends a running game; the decoder belongs to the lost device
+        matchDisplay(0,0);displayMode_={};
+        for(int tries=0;;++tries) {
+            decoder_.reset();renderer_.reset();
+            try {createRenderer();attachRenderer();break;}
+            catch(const hresult_error&) {if(tries==9)throw;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(300)); // the driver may still be restarting
+        }
+        failingSince_=0;rebuiltAt_=opennow_clock_us();
+        startApp();
+    }
     void startApp() {
         stopInputThread();
         if(ending_.joinable())ending_.join(); // the decoder and audio output belong to one App at a time
@@ -111,7 +162,9 @@ private:
         inputVibration_.store(view.preferences.vibration,std::memory_order_relaxed);
         const auto pad=readPad(view.preferences.deadzone).state;
         passThrough(navigation_.update(view,pad,now,*app_),pad);
-        const bool streaming=view.screen==opennow::Screen::streaming,started=streaming&&!streaming_;streaming_=streaming;
+        const bool streaming=view.screen==opennow::Screen::streaming,started=streaming&&!streaming_;
+        if(streaming!=streaming_)noteMemory(started?"game shown":"game left");
+        streaming_=streaming;
         // At 120 Hz a finished picture waits half as long for the TV, whatever the game's own rate.
         const bool fast=view.limits.device.display120&&view.preferences.sync!=opennow::SyncMode::vsync;
         const std::pair mode{!streaming?0:fast?std::max(120,view.streamFps):view.streamFps,streaming?view.streamHeight:0};
@@ -194,10 +247,19 @@ private:
     std::mutex gateLock_;PadGate gate_;
     std::mutex suspendLock_;SuspendingDeferral suspend_{nullptr};
     std::atomic_bool suspending_{false},resumed_{false};
+    CoreWindow window_{nullptr};
+    std::uint64_t failingSince_=0,rebuiltAt_=0;unsigned rebuilds_=0;
     opennow::Device device_;Navigation navigation_;
     bool closed_=false,streaming_=false;std::uint64_t drawnAt_=0;std::pair<int,int> displayMode_{};
 };
-void failure(const char* text) {char note[512];std::snprintf(note,sizeof(note),"FATAL %s",text);opennow_media_note(note);}
+// A crash outside the main loop. The offset finds the line in the symbols of the same build.
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+LONG WINAPI crashed(EXCEPTION_POINTERS* info) {
+    const auto* record=info->ExceptionRecord;char note[128];
+    std::snprintf(note,sizeof(note),"exception 0x%08lx at offset 0x%llx thread %lu",static_cast<unsigned long>(record->ExceptionCode),
+        static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(record->ExceptionAddress)-reinterpret_cast<std::uintptr_t>(&__ImageBase)),GetCurrentThreadId());
+    opennow_fatal_note(note);return EXCEPTION_CONTINUE_SEARCH;
+}
 }
 int __stdcall wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     init_apartment();
@@ -207,8 +269,11 @@ int __stdcall wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     opennow_open_log("opennow.log",0);
     const auto version=Package::Current().Id().Version();char note[64];
     std::snprintf(note,sizeof(note),"APP start %u.%u.%u.%u",version.Major,version.Minor,version.Build,version.Revision);opennow_media_note(note);
+    SetUnhandledExceptionFilter(crashed);
+    std::set_terminate([]{opennow_fatal_note("terminate");std::abort();});
     try {CoreApplication::Run(make<View>());}
-    catch(const hresult_error& e){char text[256];std::snprintf(text,sizeof(text),"hr=0x%08x %s",static_cast<unsigned>(e.code().value),to_string(e.message()).c_str());failure(text);return 1;}
-    catch(const std::exception& e){failure(e.what());return 1;}
+    catch(const hresult_error& e){char text[256];std::snprintf(text,sizeof(text),"hr=0x%08x %s",static_cast<unsigned>(e.code().value),to_string(e.message()).c_str());opennow_fatal_note(text);return 1;}
+    catch(const std::exception& e){opennow_fatal_note(e.what());return 1;}
+    opennow_media_note("APP exit");
     return 0;
 }

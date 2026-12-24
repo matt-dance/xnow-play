@@ -29,6 +29,8 @@ public:
     // While streaming: true when the menu or statistics over the game look different from the last picture.
     bool overlayChanged(const opennow::Snapshot&,const UiState&,std::uint64_t nowUs) const;
     void trim() noexcept;
+    // The graphics device is gone, for example after a driver reset. Only a new Renderer can draw again.
+    bool deviceLost() const noexcept {return device_->GetDeviceRemovedReason()!=S_OK;}
 private:
     DrawResult drawVideo(VideoDecoder&,bool& fullViewport);
     void clearSrvCache() noexcept;

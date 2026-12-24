@@ -465,6 +465,10 @@ PeerConnectionState peer_connection_get_state(PeerConnection* pc) {
   return pc->state;
 }
 
+int peer_connection_receive_failed(PeerConnection* pc) {
+  return pc->sctp.receive_failed;
+}
+
 void* peer_connection_get_sctp(PeerConnection* pc) {
   return &pc->sctp;
 }

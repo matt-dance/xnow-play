@@ -11,6 +11,7 @@ unsigned long long opennow_clock_us(void);
 int opennow_entropy(void* out, size_t size);
 /* Appends one line to the log. Callers must not pass tokens, addresses or account data. */
 void opennow_media_note(const char* line);
+void opennow_fatal_note(const char* line); // from a crash handler: never waits for the log
 /* Call once at startup, before any other thread runs. storage must already exist. */
 void opennow_set_paths(const char* storage, const char* assets);
 /* Opens storage/name for the log, keeping the previous run's as name.prev. */

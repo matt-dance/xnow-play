@@ -1154,6 +1154,18 @@ void Cloud::tick(const char* jwt,const char* device,std::uint64_t now) noexcept 
     if(transient&&++pollFailures_<3){nextPoll_=now+1;return;}
     pollFailures_=0;parseSession(r);
 }
+SessionCheck Cloud::checkSession(const char* jwt,const char* device) noexcept {
+    if(!*session_.id)return SessionCheck::over;
+    char url[768];std::snprintf(url,sizeof(url),"%sv2/session/%s",*controlBase_?controlBase_:base_,session_.id);
+    const auto r=request_(context_,"GET",url,nullptr,jwt,device);
+    if(r.error)return SessionCheck::unknown;
+    if(r.status==404||r.status==410)return SessionCheck::over;
+    if(r.status<200||r.status>=300)return SessionCheck::unknown;
+    Json root(r);const auto* session=obj(root.p,"session");
+    if(number(obj(root.p,"requestStatus"),"statusCode")!=1||std::strcmp(str(session,"sessionId"),session_.id))return SessionCheck::unknown;
+    const int state=sessionStatus(session);
+    return state==7?SessionCheck::over:state>=0&&state<7?SessionCheck::running:SessionCheck::unknown;
+}
 bool Cloud::stop(const char* jwt,const char* device) noexcept {
     if(!*session_.id&&recoveryBlocked_){failLaunch("Check the existing cloud session before stopping it");return false;}
     if(*session_.id){

@@ -53,6 +53,10 @@ Renderer::Renderer() {
 Renderer::~Renderer() {
     clearSrvCache();
     av_frame_free(&current_);
+    // A window takes a new swap chain only once nothing of the old one is left, and the context frees things late.
+    interface_.reset();if(d2d_)d2d_->SetTarget(nullptr);
+    canvas_=nullptr;target_=nullptr;swapChain_=nullptr;
+    if(context_){context_->ClearState();context_->Flush();}
     if(frameWaitable_){CloseHandle(frameWaitable_);frameWaitable_=nullptr;}
 }
 void Renderer::clearSrvCache() noexcept {srvCache_.clear();srvTexture_=nullptr;}
@@ -121,7 +125,8 @@ Renderer::DrawResult Renderer::draw(const opennow::Snapshot& view,const UiState&
     if(needOverlay) {
         d2d_->SetTarget(canvas_.get());d2d_->BeginDraw();
         d2d_->SetTransform(D2D1_MATRIX_3X2_F{{{width_/Interface::width,0,0,height_/Interface::height,0,0}}});
-        interface_->draw(view,ui,now);
+        try {interface_->draw(view,ui,now);}
+        catch(...) {d2d_->EndDraw();d2d_->SetTarget(nullptr);throw;} // leaves Direct2D ready for the next try
         const HRESULT drawn=d2d_->EndDraw();d2d_->SetTarget(nullptr);
         check_hresult(drawn);
     } else interface_->hidden();

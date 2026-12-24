@@ -33,11 +33,15 @@ public:
  int rttMs() const {return pc_?peer_connection_get_rtt_ms(pc_):-1;}
  unsigned inputPackets() const {return inputPackets_;}
  const char* status() const {return status_;}
+ // These describe the last stream and stay valid after it stopped.
+ bool pictureSeen() const {return videoSeen_;}
+ bool closedByServer() const {return closedByServer_;} // in order, as when the user quits the game
+ bool timeRanOut() const {return timeRanOut_;}         // NVIDIA's countdown had reached its end
  const SessionTimer& sessionTimer() const {return sessionTimer_;}
  const ServerTermination& serverTermination() const {return serverTermination_;}
  bool takeRumble(Rumble&);
 private:
- void fail(const char*);void release();void noteIce(const char* event);
+ void fail(const char*,bool closedByServer=false);void release();void noteIce(const char* event);
  bool sendInput(const wire::Bytes&,bool partial=false,bool meaningful=true);bool releaseKey(std::uint64_t now);
  std::uint64_t inputTime(std::uint64_t now) const {return now>=handshakeAt_?now-handshakeAt_:0;}
  void openChannels();void updateInputReady();
@@ -60,7 +64,7 @@ private:
  std::uint64_t handshakeAt_=0;
  std::uint32_t decodedFrames_=0,presentedFrames_=0;
  std::uint64_t lastDecodedAt_=0,recoveryRequestedAt_=0;
- bool videoSeen_=false;
+ bool videoSeen_=false,closedByServer_=false,timeRanOut_=false;
  SessionTimer sessionTimer_;
  ServerTermination serverTermination_;
  std::optional<Rumble> rumble_;

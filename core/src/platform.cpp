@@ -65,6 +65,13 @@ void opennow_open_log(const char* name, int also_stderr) {
     logStderr = also_stderr != 0;
     logStart = opennow_clock_us();
 }
+void opennow_fatal_note(const char* line) {
+    // The crashed thread may hold the lock. A mixed-up line is better than none.
+    const bool locked = logMutex.try_lock();
+    if (logFile) { std::fprintf(logFile, "FATAL %s\n", line); std::fflush(logFile); }
+    if (logStderr) std::fprintf(stderr, "FATAL %s\n", line);
+    if (locked) logMutex.unlock();
+}
 void opennow_media_note(const char* line) {
     if (!line) return;
     std::lock_guard lock(logMutex);

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string_view>
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);std::exit(1);}}while(0)
 using namespace opennow;
@@ -26,8 +27,8 @@ struct Server {
     std::atomic_uint64_t seconds{100};
     std::atomic_uint deletes{0};
     std::atomic_uint launches{0};
-    std::atomic_bool secondUser{false},catalogDown{false},hold{false};
-    static std::uint64_t clock(void* ctx){return static_cast<Server*>(ctx)->seconds.load()*1000000ull;}
+    std::atomic_bool secondUser{false},catalogDown{false},hold{false},breakWorker{false};
+    static std::uint64_t clock(void* ctx){if(static_cast<Server*>(ctx)->breakWorker.exchange(false))throw std::runtime_error("test");return static_cast<Server*>(ctx)->seconds.load()*1000000ull;}
     static Response request(void* ctx,const char* method,const char* address,const char* body,const char*,const char*) {
         auto& self=*static_cast<Server*>(ctx);
         const std::string_view url(address);
@@ -98,9 +99,36 @@ void quickMenu(App& app) {
     game.screen=Screen::ending;game.signedIn=false;game.canSignOut=true;pad.hold(game,0);pad.press(game,padB);
     std::this_thread::sleep_for(std::chrono::milliseconds(30));CHECK(app.snapshot().signedIn);
 }
+// What NVIDIA says about a session after its stream ended decides between "back to your games" and an error.
+void sessionChecks() {
+    struct Fake {
+        Server server;Response next;std::string body;
+        static Response request(void* ctx,const char* method,const char* url,const char* sent,const char* token,const char* device) {
+            auto& self=*static_cast<Fake*>(ctx);
+            if(!std::string_view(url).ends_with("/v2/session/seat1"))return Server::request(&self.server,method,url,sent,token,device);
+            CHECK(std::string_view(method)=="GET");return self.next;
+        }
+    } fake;
+    Cloud cloud(Fake::request,&fake);
+    CHECK(cloud.checkSession("jwt","device")==SessionCheck::over); // nothing was started
+    cloud.load("jwt","device","",false);cloud.launchEntry(CatalogSource::browse,0,"jwt","device",1,{},2);
+    CHECK(std::string_view(cloud.session().id)=="seat1");
+    const auto answer=[&](const char* status,const char* id="seat1"){
+        fake.body=std::string(R"({"requestStatus":{"statusCode":1},"session":{"status":)")+status+R"(,"sessionId":")"+id+R"("}})";
+        fake.next={200,fake.body.data(),fake.body.size()};return cloud.checkSession("jwt","device");
+    };
+    CHECK(answer("7")==SessionCheck::over&&answer("\"finished\"")==SessionCheck::over);
+    CHECK(answer("3")==SessionCheck::running&&answer("6")==SessionCheck::running);
+    CHECK(answer("\"new state\"")==SessionCheck::unknown&&answer("7","other")==SessionCheck::unknown);
+    for(long status:{404L,410L}){fake.next={status};CHECK(cloud.checkSession("jwt","device")==SessionCheck::over);}
+    for(long status:{401L,503L}){fake.next={status};CHECK(cloud.checkSession("jwt","device")==SessionCheck::unknown);}
+    fake.next={0,nullptr,0,"no network"};CHECK(cloud.checkSession("jwt","device")==SessionCheck::unknown);
+    CHECK(std::string_view(cloud.session().id)=="seat1"); // asking changes nothing
+}
 Snapshot screen(App& app,Screen target){return waitFor(app,[=](const Snapshot& v){return v.screen==target;});}
 }
 int main() {
+    sessionChecks();
     const auto root=std::filesystem::temp_directory_path()/("opennow-app-"+std::to_string(opennow_clock_us()));
     CHECK(std::filesystem::create_directory(root));
     opennow_set_paths(root.string().c_str(),"core/assets");opennow_open_log("app.log",1);
@@ -149,6 +177,8 @@ int main() {
     waitFor(app,[](const Snapshot& v){return !v.catalogFailed&&!v.catalogLoading&&!v.games.empty();});
     app.setCatalogMode(CatalogMode::library);
     waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.catalogLoading&&!v.games.empty();});
+    // An unexpected failure ends in a message, not in a closed app.
+    server.breakWorker=true;screen(app,Screen::error);app.back();screen(app,Screen::library);
     // Only the game that was on screen can start.
     app.launch(0,{"Another game","Steam","","",true});
     screen(app,Screen::library);CHECK(server.launches==0);
