@@ -141,6 +141,10 @@ This catches compile errors only. MSVC, UWP linking and packaging are tested onl
 | `volatileaccessu.lib` link error | App and libraries both use SDK 10.0.26100.0 |
 | Building with SDK 26100 raised the package's `MinVersion` | `CMAKE_VS_WINDOWS_TARGET_PLATFORM_MIN_VERSION=10.0.17763.0`; CI fails if it rises again |
 | The library is ordered by last played, so game numbers change | The CLI's `--game` takes part of a title |
+| Quitting inside a game was shown as a WebRTC error | See "How a game ends". `app_test` covers the session check, `peer_test` a server that leaves first |
+| An exception while drawing closed the app | `guardedStep` in `xbox/main.cpp` retries, and rebuilds the renderer if the device is lost or drawing fails for 5 seconds. A rebuild ends the running game. A fourth rebuild without a healthy minute in between gives up and closes the app |
+| Covers were cropped, and looked rough because `BitmapTransform` picks single pixels by default | Tiles have the shape of the artwork; `covers.cpp` scales with `Fant` |
+| Original artwork is up to 4K and over 1 MB per image | `covers.cpp` asks NVIDIA's image server for a smaller copy (`;f=jpg;w=480` or `w=960`) and falls back to the original |
 
 ## Known gaps and risks
 
@@ -148,6 +152,9 @@ This catches compile errors only. MSVC, UWP linking and packaging are tested onl
   allowance with `hevcPlayback`, 120 Hz switching and suspend/resume. Suspend destroys the `App` and
   attempts to end the session. Resume creates a fresh `App`.
 - **Losing the graphics device** makes the app rebuild its renderer. That has not been seen working on a console yet.
+- **Build 20 closed by itself** shortly after a game was quit. The cause is unconfirmed; failed drawing during the
+  HDMI mode switch is the main suspect. If it happens again, start with the end of `xnow.log`.
+- **Quitting inside a game** has not been tried against a real session since that code changed.
 - **Presets are guesses.** Series S: Balanced 1080p120, Best 1440p60. Series X: Balanced 1440p60, Best 1440p120.
   Measure decode time and shown fps on hardware and adjust in `presetFor`.
 - **Not built:** 4K and HDR, keyboard and mouse, more than one controller, surround, free-tier
