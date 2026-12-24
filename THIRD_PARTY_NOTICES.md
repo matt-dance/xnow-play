@@ -1,6 +1,6 @@
 # Third-party notices
 
-XNOW is licensed under GPL-3.0-or-later (`LICENSE`). It contains or is built with the work below. License texts that
+XNOW Play is licensed under GPL-3.0-or-later (`LICENSE`). It contains or is built with the work below. License texts that
 are not in the source files themselves are in `licenses/`. The Xbox package carries all of them, including those of the
 libraries from vcpkg, in `LICENSES.txt`.
 

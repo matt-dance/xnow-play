@@ -1,9 +1,9 @@
-# XNOW
+# XNOW Play
 
-XNOW ("Xbox Open Now") is an unofficial GeForce NOW client for Xbox Series X|S in Dev Mode, built around the
+XNOW Play is an unofficial GeForce NOW client for Xbox Series X|S in Dev Mode, built around the
 controller and low input delay. You need your own GeForce NOW account and a console in Dev Mode.
 
-> XNOW is a separate project. It builds on code from [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW), whose
+> XNOW Play is a separate project. It builds on code from [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW), whose
 > authors neither make nor support it. It is not affiliated with NVIDIA or Microsoft either.
 >
 > It identifies itself to GeForce NOW as a Windows browser, as OpenNOW clients do, which NVIDIA's terms may not
@@ -15,12 +15,12 @@ controller and low input delay. You need your own GeForce NOW account and a cons
 
 1. Put the console in [Dev Mode](https://learn.microsoft.com/windows/uwp/xbox-apps/devkit-activation) and note the
    address Dev Home shows for remote access.
-2. Download `XNOW-<n>` from the latest successful run under **Actions** and unzip it.
+2. Download `XNOW-Play-<n>` from the latest successful run under **Actions** and unzip it.
 3. Open `https://<console address>:11443` in a browser, choose **Add** on the Home page, select
-   `XNOW.msix`, then add the `VCLibs` file as a dependency.
-4. Start **XNOW** from Dev Home. A newer build installs over the old one and keeps your sign-in.
+   `XNOW-Play.msix`, then add the `VCLibs` file as a dependency.
+4. Start **XNOW Play** from Dev Home. A newer build installs over the old one and keeps your sign-in.
 
-Builds up to 20 were a separate app called OpenNOW. Remove that one and sign in to XNOW once.
+Builds up to 20 were a separate app called OpenNOW. Remove that one and sign in to XNOW Play once.
 
 ## Controls
 
@@ -116,11 +116,11 @@ described in [SECURITY.md](SECURITY.md).
 
 ## Credits and license
 
-XNOW exists because of [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW),
+XNOW Play exists because of [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW),
 [OpenNOW-Switch](https://github.com/OpenCloudGaming/OpenNOW-Switch),
 [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) and
 [moonlight-xbox](https://github.com/TheElixZammuto/moonlight-xbox). What came from where is listed in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-XNOW is licensed under [GPL-3.0-or-later](LICENSE). GeForce NOW and Xbox are trademarks of their owners. Game artwork
+XNOW Play is licensed under [GPL-3.0-or-later](LICENSE). GeForce NOW and Xbox are trademarks of their owners. Game artwork
 is loaded from NVIDIA while the app runs and is not part of this repository.

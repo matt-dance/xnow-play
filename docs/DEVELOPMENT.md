@@ -1,6 +1,6 @@
 # Development guide
 
-How XNOW is put together, how to build and debug it, and what has already gone wrong once. Read the
+How XNOW Play is put together, how to build and debug it, and what has already gone wrong once. Read the
 [README](../README.md) first. Run every command from the repository root.
 
 ## How the front end is divided
@@ -55,7 +55,7 @@ How XNOW is put together, how to build and debug it, and what has already gone w
 | `tests/` | `app_test` (offline login, session cleanup, expiry, account changes, logging and menu navigation), `ui_shots.cpp` (draws the review screens, Windows only), `core_test` (settings, store, controller, media, sockets, lifecycle, plan parsing), `peer_test` (two real peers over UDP, plus a wrong-fingerprint refusal), `rtp_layout_test` |
 | `vcpkg-overlays/` | `mbedtls` with DTLS-SRTP enabled; `ffmpeg` from moonlight-xbox (adds a D3D11 decode fix) |
 | `triplets/` | `x64-uwp-release` (Xbox), `x64-windows-check` (CI tests) |
-| `.github/workflows/build.yml` | Two jobs. The `xbox` job uploads the artifact `XNOW-<run>` holding `XNOW.msix` and `Microsoft.VCLibs.x64.14.00.appx`; the `core-tests` job uploads `screens-<run>` |
+| `.github/workflows/build.yml` | Two jobs. The `xbox` job uploads the artifact `XNOW-Play-<run>` holding `XNOW-Play.msix` and `Microsoft.VCLibs.x64.14.00.appx`; the `core-tests` job uploads `screens-<run>` |
 
 ## Building
 
@@ -79,7 +79,8 @@ were clean at the last change.
 **Xbox:** push to any branch and the `xbox` job builds it. The first dependency build takes about 15 minutes;
 after that the vcpkg binary cache makes a run take about 3 minutes. The package version is `0.0.<run number>.0`,
 so Device Portal upgrades in place and keeps the saved login. That depends on the `Identity`
-in the manifest (Name `XNOW` and its Publisher), so never change those. Each run signs with a new throwaway
+in the manifest (Name `XNOW` and its Publisher), so never change those; CI checks them. People see the name
+XNOW Play; the package, `xnow.log` and `xnow-cli` keep the short name. Each run signs with a new throwaway
 certificate, which Dev Mode accepts.
 
 **Checking Xbox code before pushing** (optional, saves CI round trips):
@@ -163,7 +164,7 @@ This catches compile errors only. MSVC, UWP linking and packaging are tested onl
   "classic" NVST streamer (`src/classic_*.cpp`, `docs/CLASSIC_STREAMER.md`) that reached 4K120 HEVC Main10 and
   HDR on PS5. Porting it is the next large feature. HDR output on Xbox also needs a 10-bit swap chain and HDMI
   mode handling.
-- **Terms of service:** NVIDIA's terms bar reverse engineering and allow discretionary termination. XNOW
+- **Terms of service:** NVIDIA's terms bar reverse engineering and allow discretionary termination. XNOW Play
   presents itself as a Windows browser. Everyone who uses it takes that account risk.
 - **Upstream drift:** NVIDIA changes its service without notice; it restricted WebRTC seats to browser identities
   on 2026-10-27. Fixes usually land first in OpenNOW-PS5 or OpenNOW; compare against them.

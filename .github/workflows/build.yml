@@ -87,8 +87,9 @@ jobs:
           $zip = [IO.Compression.ZipFile]::OpenRead($package.FullName)
           $manifest = [IO.StreamReader]::new($zip.GetEntry('AppxManifest.xml').Open()).ReadToEnd()
           if ($manifest -notmatch 'MinVersion="10\.0\.17763\.0"') { throw 'The build raised the minimum system version' }
+          if ($manifest -notmatch '<Identity Name="XNOW" Publisher="CN=XNOW"') { throw 'The package identity changed, so it would not install over earlier builds' }
           New-Item -ItemType Directory upload | Out-Null
-          Copy-Item $package.FullName upload\XNOW.msix
+          Copy-Item $package.FullName upload\XNOW-Play.msix
           Get-ChildItem out -Recurse -Include *VCLibs*.appx, *VCLibs*.msix | Where-Object FullName -match '\\x64\\' | Copy-Item -Destination upload
       - uses: actions/upload-artifact@v4
         if: matrix.name == 'core-tests' && !cancelled()
@@ -99,6 +100,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.name == 'xbox'
         with:
-          name: XNOW-${{ github.run_number }}
+          name: XNOW-Play-${{ github.run_number }}
           path: upload
           if-no-files-found: error

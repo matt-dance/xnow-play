@@ -7,8 +7,8 @@
   <Identity Name="XNOW" Publisher="CN=XNOW" Version="@APPX_VERSION@" ProcessorArchitecture="x64" />
   <mp:PhoneIdentity PhoneProductId="b0a4c7de-52f3-4c1b-8e6d-91d7a3f20c58" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
   <Properties>
-    <DisplayName>XNOW</DisplayName>
-    <PublisherDisplayName>XNOW contributors</PublisherDisplayName>
+    <DisplayName>XNOW Play</DisplayName>
+    <PublisherDisplayName>XNOW Play contributors</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
@@ -17,7 +17,7 @@
   <Resources><Resource Language="en-US" /></Resources>
   <Applications>
     <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="XNOW.App">
-      <uap:VisualElements DisplayName="XNOW" Description="Unofficial GeForce NOW client"
+      <uap:VisualElements DisplayName="XNOW Play" Description="Unofficial GeForce NOW client"
                           BackgroundColor="#0E0F13" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
         <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#0E0F13" />

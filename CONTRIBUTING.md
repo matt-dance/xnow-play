@@ -1,4 +1,4 @@
-# Contributing to XNOW
+# Contributing to XNOW Play
 
 Thank you for helping. Reports from consoles and TVs other than an Xbox Series S are especially useful.
 
@@ -20,11 +20,11 @@ hold your NVIDIA login.
 Rules that protect users:
 
 - Never write tokens, session IDs, network addresses or response bodies to the log.
-- Never end a cloud session that XNOW did not start itself.
+- Never end a cloud session that XNOW Play did not start itself.
 - Keep the check of the server's DTLS certificate fingerprint.
 
 Fixes to code that came from OpenNOW are often useful there too. Please consider offering them to that project. Do not
-ask the OpenNOW authors for help with XNOW.
+ask the OpenNOW authors for help with XNOW Play.
 
 ## License
 
