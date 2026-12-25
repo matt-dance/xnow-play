@@ -85,6 +85,9 @@ std::string newDeviceId() {
     return id;
 }
 }
+constexpr const char* timeUp="GeForce NOW ended the session because its time was up, or because nobody was playing";
+constexpr const char* connectionLost="The connection to the game was lost. Check your network, then start the game again";
+constexpr const char* queueAds="Your plan's queue plays ads, which this app cannot show. Start the game in the official GeForce NOW app instead";
 struct App::Worker {
     enum class Kind {signIn,signOut,launch,page,catalogMode,search,refresh,back,preferences,measure};
     struct Command {Kind kind;int value=0;std::string text;LibraryItem item;};
@@ -118,6 +121,7 @@ struct App::Worker {
     CatalogMode catalogMode=CatalogMode::library;
     std::string searchQuery;
     std::string recordedId,recordedControl;bool nativeSeat=false;
+    std::vector<StreamSettings> nativeFailed; // modes that fell back since the app started
     std::uint64_t nextStats=0,nextCleanup=0;unsigned lastFrames=0,lastBytes=0,lastShown=0,lastInputs=0;std::string stats;
 
     void post(Kind kind,int value=0,std::string text={}) {
@@ -199,10 +203,12 @@ struct App::Worker {
         if(!secureStore::remove(opennow_storage_file("session.bin")))opennow_media_note("SESSION could not remove record");
         recordedId.clear();recordedControl.clear();cleanupPending=nativeSeat=false;
     }
+    // NVIDIA ties a session to the client identity that created it.
+    Request seatTransport() const {return nativeSeat&&!services_.request?Http::requestNative:nullptr;}
     // Ends the session this app owns. False keeps the record, and the worker retries.
     bool endSession() {
         http.cancelled=false;const bool had=*cloud.session().id;
-        if(had&&!cloud.stop(login.cloudToken(),device,nativeSeat&&!services_.request?Http::requestNative:nullptr)) {
+        if(had&&!cloud.stop(login.cloudToken(),device,seatTransport())) {
             opennow_media_note("SESSION end failed; will retry");cleanupPending=true;nextCleanup=clockUs()+10000000;return false;
         }
         if(had){forgetRecord();opennow_media_note("SESSION ended");}
@@ -212,12 +218,14 @@ struct App::Worker {
     // does not tell, NVIDIA knows whether the session is over. It may need a moment to notice.
     bool gameOver() {
         if(!stream.pictureSeen())return false;
-        if(stream.closedByServer())return true;
+        return stream.closedByServer()||sessionOver();
+    }
+    bool sessionOver() {
         for(int tries=0;tries<4&&!quit;++tries) {
             if(tries) {
                 std::unique_lock g(lock);wakeCv.wait_for(g,services_.clockUs?std::chrono::milliseconds(1):std::chrono::milliseconds(1000),[this]{return quit.load();});
             }
-            const auto check=cloud.checkSession(login.cloudToken(),device);
+            const auto check=cloud.checkSession(login.cloudToken(),device,seatTransport());
             if(check!=SessionCheck::running)return check==SessionCheck::over;
         }
         return false;
@@ -226,8 +234,8 @@ struct App::Worker {
         const std::string status=stream.status();const bool seen=stream.pictureSeen(),timeRanOut=stream.timeRanOut();
         show(Screen::ending,"Returning to your games...");
         const bool over=gameOver();stream.stop();
-        if(over&&timeRanOut)failure="GeForce NOW ended the session because its time was up, or because nobody was playing";
-        else if(!over)failure=seen?"The connection to the game was lost. Check your network, then start the game again":"Could not connect to the game ("+status+")";
+        if(over&&timeRanOut)failure=timeUp;
+        else if(!over)failure=seen?connectionLost:"Could not connect to the game ("+status+")";
         opennow_media_note(over?"GAME over":"GAME connection lost");
         endSession();
     }
@@ -267,42 +275,64 @@ struct App::Worker {
             return c.kind==Kind::back||c.kind==Kind::signOut;
         });
     }
-    void launchNative(Game game,const StreamSettings& settings) {
+    // Trying again would cost NVIDIA a second game start on every launch.
+    bool nativeFailedBefore(const StreamSettings& s) const {
+        return s.engine==StreamEngine::automatic&&std::any_of(nativeFailed.begin(),nativeFailed.end(),[&](const StreamSettings& f){
+            return f.height==s.height&&f.fps==s.fps&&f.mode==s.mode;
+        });
+    }
+    // True when the game should start over WebRTC instead. Nothing native is left behind then.
+    bool launchNative(Game game,const StreamSettings& settings) {
+        const bool fallback=settings.engine==StreamEngine::automatic;
         classic::ProbeTarget target;const char* why=nullptr;
-        if(!classic::targetFor(settings,target,why)){failure=why;return;}
+        if(!classic::targetFor(settings,target,why)){if(!fallback)failure=why;return fallback;}
         target.persistGameSettings=settings.persist_game_settings&&game.supportsPersistence;
         char origin[512]{};
-        if(!cloud.allocationOrigin(login.cloudToken(),device,origin,sizeof(origin))){failure=cloud.allocationError();return;}
-        if(nativeCancelled())return;
+        if(!cloud.allocationOrigin(login.cloudToken(),device,origin,sizeof(origin))){failure=cloud.allocationError();return false;}
+        if(nativeCancelled())return false;
         classic::Environment env;
         NativeTransport transport(media,settings);
         transport.attach(env);
         // The upstream debug callback includes network addresses. Log only selected metrics here.
         env.request=services_.request?services_.request:Http::requestNative;
         env.context=context(http);env.trust=services_.request?nullptr:Http::allowCloudEndpoint;
-        env.cancelContext=env.sleepContext=env.progressContext=env.seatContext=this;
-        env.cancelled=[](void* p){return static_cast<Worker*>(p)->nativeCancelled();};
+        env.cancelContext=env.sleepContext=env.progressContext=this;
+        if(services_.clockUs)env.pollIntervalMs=1;
+        // A queue can outlast the sign-in token, so keep it fresh between polls as well.
+        env.cancelled=[](void* p){
+            auto& w=*static_cast<Worker*>(p);
+            w.login.tickAsync(w.clockUs()/1000000,w.request(),w.context(w.refreshHttp));
+            return w.nativeCancelled()||w.login.view().state!=State::authenticated;
+        };
         env.sleep=[](void* p,unsigned ms){
             auto& w=*static_cast<Worker*>(p);
             std::unique_lock g(w.lock);
             w.wakeCv.wait_for(g,std::chrono::milliseconds(ms),[&]{return w.quit||std::any_of(w.commands.begin(),w.commands.end(),isTransition);});
         };
+        struct Seat {Worker& w;bool fallback,over=false;} seat{*this,fallback};
+        env.seatContext=&seat;
         env.record=[](void* p,const char* id,const char* base) {
-            auto& w=*static_cast<Worker*>(p);
+            auto& w=static_cast<Seat*>(p)->w;
             if(!w.cloud.adoptSession(id,base))return false;
             w.nativeSeat=true;
             return w.record();
         };
-        env.release=[](void* p) {
-            auto& w=*static_cast<Worker*>(p);
-            w.show(Screen::ending,"Returning to your games...");
+        env.release=[](void* p,const classic::Result& r) {
+            auto& s=*static_cast<Seat*>(p);auto& w=s.w;
+            {
+                std::lock_guard g(w.lock);
+                if(s.fallback&&r.mayFallBackOnceReleased()&&w.view.screen==Screen::launching){w.view.message="Trying another connection...";w.view.queuePosition=-1;}
+                else {w.view.screen=Screen::ending;w.view.message="Returning to your games...";}
+            }
+            // Quitting the game from its own menu can look like a lost connection. Ask before the session goes.
+            if(r.pictureShown()&&!r.userQuit&&!r.serverEnded)s.over=w.sessionOver();
             return w.nativeSeat&&w.endSession();
         };
         env.stage=[](void* p,const classic::SeatProgress& stage) {
             auto& w=*static_cast<Worker*>(p);std::lock_guard g(w.lock);
             if(w.view.screen!=Screen::launching)return;
             w.view.queuePosition=stage.queuePosition;
-            w.view.message=stage.stage==classic::Stage::connecting?"Connecting to the native stream...":"Preparing your game...";
+            w.view.message=stage.stage==classic::Stage::connecting?"Connecting to the native stream...":stage.updating?"GeForce NOW is updating the game...":"Preparing your game...";
         };
         struct Play {
             Worker& w;NativeTransport& transport;
@@ -365,12 +395,25 @@ struct App::Worker {
             result.status,result.rtspOptions,result.rtspDescribe,result.rtspSetup,result.rtspAnnounce,result.rtspPlay,
             result.frames,result.presented,result.released);
         opennow_media_note(line);
-        if(login.view().state!=State::authenticated){resetAccount();return;}
+        if(login.view().state!=State::authenticated){resetAccount();return false;}
+        const bool cancelled=result.userQuit||nativeCancelled();
+        if(fallback&&!play.streaming&&!cancelled&&result.mayFallBack()) {
+            opennow_media_note((std::string("NVST could not start, falling back to WebRTC: ")+result.reason).c_str());
+            nativeFailed.push_back(settings);
+            return true;
+        }
         if(result.seatHeld())failure="Could not end the cloud session. Retrying cleanup.";
         else if(result.conflict)failure="Another cloud session is active. End it on the other device first.";
         else if(result.notEntitled)failure="GeForce NOW did not grant access to this store version.";
-        else if(!result.userQuit&&!nativeCancelled()&&!(result.serverEnded&&result.pictureShown()))
-            failure=result.pictureShown()?"The native stream disconnected.":"Native 4K streaming could not start. Try 1440p with WebRTC.";
+        else if(result.adsRequired)failure=queueAds;
+        else if(cancelled)return false;
+        else if(result.rateLimited)failure=rateLimitText;
+        else if(result.uncertain)failure="GeForce NOW did not answer clearly, so the game was not started. Wait a minute, then try again";
+        else if(!result.pictureShown())failure="Could not start the native stream. "+std::string(settings.height>1440?"Choose 1440p or lower in Settings":"Try again");
+        else if(result.timeRanOut)failure=timeUp;
+        else if(!result.serverEnded&&!seat.over)failure=connectionLost;
+        if(result.pictureShown())opennow_media_note(result.serverEnded||seat.over?"GAME over":"GAME connection lost");
+        return false;
     }
     void handle(const Command& c) {
         const auto now=clockUs()/1000000;
@@ -390,8 +433,9 @@ struct App::Worker {
                     char note[128];std::snprintf(note,sizeof(note),"LAUNCH requested %dp%d %s %d Mb/s region=%s",use.height,use.fps,usesHevc(use)?"HEVC":"H.264",use.mbps,use.region.empty()?"auto":"manual");
                     opennow_media_note(note);cloud.selectRegion(use.region.c_str());
                     const auto settings=streamSettings(use);
-                    if(settings.engine==StreamEngine::classic)launchNative(catalog.games[c.value],settings);
-                    else cloud.launchEntry(activeSource(),static_cast<unsigned>(c.value),login.cloudToken(),device,now,settings,2);
+                    // The native attempt can take a while, so the time and the token are read again after it.
+                    if(settings.engine==StreamEngine::webrtc||nativeFailedBefore(settings)||launchNative(catalog.games[c.value],settings))
+                        cloud.launchEntry(activeSource(),static_cast<unsigned>(c.value),login.cloudToken(),device,clockUs()/1000000,settings,2);
                 }
             }
             break;
@@ -489,7 +533,7 @@ struct App::Worker {
             const auto& v=cloud.view();
             if(failure.empty()&&!cleanupPending) {
                 if(v.adsRequired) {
-                    failure="Your plan's queue plays ads, which this app cannot show. Start the game in the official GeForce NOW app instead";endSession();
+                    failure=queueAds;endSession();
                 } else if(v.state==CloudState::failed&&(v.launchError||*cloud.session().id)) {
                     // Transport and service messages can contain addresses. Keep them out of logs.
                     failure=v.message;opennow_media_note("LAUNCH failed");

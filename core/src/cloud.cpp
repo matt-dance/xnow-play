@@ -1053,6 +1053,8 @@ bool Cloud::reportAd(const char* adId,AdAction action,unsigned watchedMs,const c
     }
     return parseSession(r);
 }
+bool rateLimited(const cJSON* status) noexcept {return number(status,"statusCode")==10||containsInsensitive(str(status,"statusDescription"),"REQUEST_LIMIT");}
+bool patching(const cJSON* status) noexcept {return number(status,"statusCode")==41&&std::strstr(str(status,"statusDescription"),"APP_PATCHING_STATUS");}
 bool Cloud::parseSession(const Response& r) noexcept {
     view_.queuePosition=view_.setupStep=-1;
     if(!r.error&&r.status==404&&*session_.id){clearSession();recoveryBlocked_=false;failLaunch("Cloud session ended");return false;}
@@ -1065,14 +1067,14 @@ bool Cloud::parseSession(const Response& r) noexcept {
         failLaunch("A cloud session is already active. Resume or stop it before launching another game");return false;
     }
     const auto* requestStatus=obj(root.p,"requestStatus");
-    const bool patching=r.status>=200&&r.status<300&&number(requestStatus,"statusCode")==41&&std::strstr(str(requestStatus,"statusDescription"),"APP_PATCHING_STATUS");
+    const bool patching=r.status>=200&&r.status<300&&opennow::patching(requestStatus);
     if(!patching&&(r.status<200||r.status>=300||number(requestStatus,"statusCode")!=1)){char text[192];const auto* status=requestStatus;
         // Only bounded error fields reach the UI. Never log the response/token/session ID.
         std::snprintf(text,sizeof(text),"HTTP %ld code %d / %.64s / unified %.24s / session %d",
             r.status,num(status,"statusCode",-1),str(status,"statusDescription"),
             str(status,"unifiedErrorCode"),num(sess,"errorCode",-1));
         if(cJSON_IsNumber(obj(status,"unifiedErrorCode")))std::snprintf(text,sizeof(text),"HTTP %ld code %d / %.64s / unified %d / session %d",r.status,num(status,"statusCode",-1),str(status,"statusDescription"),num(status,"unifiedErrorCode"),num(sess,"errorCode",-1));
-        failLaunch(text);
+        failLaunch(rateLimited(status)?rateLimitText:text);
         view_.notEntitled=number(status,"statusCode")==18||containsInsensitive(str(status,"statusDescription"),"ENTITLEMENT_FAILURE");
         return false;}
     if(!cJSON_IsObject(sess)&&!patching){failLaunch("Cloud session response missing session");return false;}
@@ -1154,10 +1156,10 @@ void Cloud::tick(const char* jwt,const char* device,std::uint64_t now) noexcept 
     if(transient&&++pollFailures_<3){nextPoll_=now+1;return;}
     pollFailures_=0;parseSession(r);
 }
-SessionCheck Cloud::checkSession(const char* jwt,const char* device) noexcept {
+SessionCheck Cloud::checkSession(const char* jwt,const char* device,Request transport) noexcept {
     if(!*session_.id)return SessionCheck::over;
     char url[768];std::snprintf(url,sizeof(url),"%sv2/session/%s",*controlBase_?controlBase_:base_,session_.id);
-    const auto r=request_(context_,"GET",url,nullptr,jwt,device);
+    const auto r=(transport?transport:request_)(context_,"GET",url,nullptr,jwt,device);
     if(r.error)return SessionCheck::unknown;
     if(r.status==404||r.status==410)return SessionCheck::over;
     if(r.status<200||r.status>=300)return SessionCheck::unknown;

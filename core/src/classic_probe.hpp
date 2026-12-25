@@ -56,6 +56,11 @@ struct Result {
     // CloudMatch refused the create with ENTITLEMENT_FAILURE_STATUS (statusCode 18): the account is not
     // entitled to this store version, so retrying or another engine fails the same way.
     bool notEntitled=false;
+    // The create got no usable answer, so CloudMatch may have allocated a seat nobody can name.
+    bool uncertain=false;
+    bool rateLimited=false; // too many starts in a short time: WebRTC would be refused as well
+    bool adsRequired=false; // the queue plays ads, which this client cannot show
+    bool timeRanOut=false;  // serverEnded because of inactivity or the session time limit
     int status=-1,width=0,height=0,fps=0,bitDepth=-1,hdr=-1;
     int rtspOptions=-1,rtspDescribe=-1; // RTSP status codes, -1 when not reached.
     int rtspSetup=-1,rtspAnnounce=-1,rtspPlay=-1;
@@ -79,6 +84,12 @@ struct Result {
     bool pictureShown() const noexcept {return presented>0;}
     // The seat may still be held: no replacement session may start (it would conflict).
     bool seatHeld() const noexcept {return allocated&&!released;}
+    // WebRTC may take over: the native stream never showed a picture, its seat is confirmed gone,
+    // and nothing says that another attempt would conflict or fail the same way.
+    bool mayFallBack() const noexcept {return mayFallBackOnceReleased()&&!seatHeld();}
+    bool mayFallBackOnceReleased() const noexcept {
+        return !userQuit&&!pictureShown()&&!uncertain&&!conflict&&!rateLimited&&!notEntitled&&!adsRequired;
+    }
 };
 // Production launch: the classic target for the chosen stream settings. False (with a short
 // reason) when the classic engine cannot honour them, so Auto goes straight to WebRTC.
@@ -99,14 +110,14 @@ struct RtspChannel {
 // waiting for a rig (queue position or setup step 1), setting it up, then connecting the stream.
 enum class Stage {waiting,setup,connecting};
 // CloudMatch poll fields read the same way as Cloud::poll: position > 0 or -1, setup step 0..6 or -1.
-struct SeatProgress {Stage stage=Stage::setup;int queuePosition=-1,setupStep=-1;};
+struct SeatProgress {Stage stage=Stage::setup;int queuePosition=-1,setupStep=-1;bool updating=false;}; // updating: the game itself
 SeatProgress seatProgress(const cJSON* session);
 struct Environment {
     Request request=nullptr;void* context=nullptr;
     TrustEndpoint trust=nullptr;
     Note note=nullptr;void* noteContext=nullptr;
     Sleep sleep=nullptr;void* sleepContext=nullptr;
-    unsigned maxPolls=60,pollIntervalMs=2000;
+    unsigned maxPolls=60,pollIntervalMs=2000; // time spent in NVIDIA's queue does not count
     // When set and the seat becomes ready: OPTIONS, DESCRIBE (logged without secrets), TEARDOWN.
     RtspChannel rtsp{};
     unsigned rtspTimeoutMs=10000;
@@ -130,7 +141,7 @@ struct Environment {
     bool verbose=false;
     // The app owns cleanup, including crash recovery, as soon as a create succeeds.
     bool (*record)(void*,const char* id,const char* origin)=nullptr;
-    bool (*release)(void*)=nullptr;
+    bool (*release)(void*,const Result&)=nullptr;
 };
 // Logs the granted profile and connection descriptors of one CloudMatch session object.
 // Never logs the session ID, tokens or query strings.

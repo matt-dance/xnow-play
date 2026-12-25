@@ -32,7 +32,11 @@ How XNOW Play is put together, how to build and debug it, and what has already g
 | WebRTC stream: ICE, DTLS-SRTP, SCTP data channels | Works | Mac client |
 | 1080p60 H.264, 30 Mb/s | Works: steady 60 fps, nothing lost, clean picture | Mac client |
 | Native NVST 3840×2160 at 120 FPS | 15 s capture, 1,589 HEVC Main 10 frames, decoded offline without errors, session released | Mac CLI, file sink |
-| 1440p120 HEVC Main10, 75 Mb/s | Works: steady 120 fps, 3,604 frames, no errors | Mac client |
+| Native NVST 1440p120 HEVC, 100 Mb/s | Works: steady 120 FPS, 1,597 frames, none lost, no B-frames, decoded offline without errors | Mac CLI, file sink |
+| Native NVST 1080p60 and 720p60 H.264 | Work: 60 FPS, 606 and 487 frames, decoded offline without errors | Mac CLI, file sink |
+| Native NVST 1080p120 HEVC | **Fails, 3 of 3**, see "Native and WebRTC" | Mac CLI |
+| Fallback from NVST to WebRTC | Worked 2 of 2 at 1080p120: native session ended first, then 120 FPS over WebRTC | Mac CLI |
+| WebRTC 1440p120 HEVC Main10, 75 Mb/s | Works: steady 120 fps, 3,604 frames, no errors | Mac client |
 | Opus stereo audio | Arrives and decodes; real sound in the recording | Mac client |
 | Plan limits (MES subscription) | Works: an Ultimate plan lists 80 profiles, up to 5120x2880 at 360 FPS | Mac client |
 | Data center list and delay | Works: 24 regions, nearest 22 to 28 ms (US West) | Mac client |
@@ -112,11 +116,27 @@ This catches compile errors only. MSVC, UWP linking and packaging are tested onl
   offset other than zero, add it to the preferred load address and compare the result to the Rva+Base column.
   A zero offset indicates a fault outside XNOW.exe. Check the thread phase, last MENU and MEMORY entries too.
 
+## Native and WebRTC
+
+- `streamSettings` picks the engine: 4K is NVST only, 120 FPS below 1440p is WebRTC only, everything else is
+  automatic unless the player chose WebRTC only.
+- Automatic runs `launchNative` first. WebRTC takes over only if no picture was shown, the player did not cancel and
+  the native session is confirmed gone. It does not take over when the same refusal would follow (another active
+  session, no access, queue ads, rate limit) or when it is unclear whether NVIDIA created a session.
+  See `Result::mayFallBack`.
+- A fallback costs two game starts. `nativeFailed` remembers the mode until the app closes, so it happens once.
+- **1080p120 over NVST:** RTSP, DTLS, audio and input all come up, then the server ends the session with code
+  `0x800e8605` before the first video packet. The same at 50 and 100 Mb/s. 1440p120 and 1080p60 use the same code and
+  work. The cause is unknown. 720p120 was not tried and is treated the same.
+- **Request limits.** About six game starts in four minutes gave HTTP 429, and sign-in was throttled too. Keep live tests
+  few and minutes apart; they use a real account. A failing sign-in is retried after 30 s, then 1, 2, 4 and 5 minutes
+  while NVIDIA answers with errors.
+
 ## How a game ends
 
 - The player can quit inside the game, so a lost connection is not an error by itself. `Stream` notes whether the
   server closed the connection. Otherwise `Cloud::checkSession` asks NVIDIA whether the session is over. Only a
-  session that is still running is shown as a lost connection.
+  session that is still running is shown as a lost connection. The native path asks the same question.
 - An exception in the `App` worker stops the stream, ends the session and shows an error. It does not close the app.
 
 ## Rules this code follows
@@ -163,7 +183,7 @@ This catches compile errors only. MSVC, UWP linking and packaging are tested onl
 - **Quitting inside a game** has not been tried against a real session since that code changed.
 - **Presets need measurements.** On Series X, Best prefers 4K if the plan and display support it.
   Separate 4K60 and 1080p120 entries do not count as 4K120. Manual requests bypass HDMI limits only.
-- **Native playback.** Choosing 2160p uses NVST. Lower resolutions retain WebRTC. The worker records the
+- **Native playback** below 4K, including H.264, has not been tried on a console. The worker records the
   native session before polling and retries failed cleanup using its native identity. The same video and
   audio sinks handle both engines. Do not enable upstream protocol traces in production logs.
 - **Hardware check.** Try 4K60 first, then 4K120. Compare the Quick Menu stream, HDMI and shown FPS

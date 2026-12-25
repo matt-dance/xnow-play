@@ -124,8 +124,8 @@ void all(Canvas& c) {
     v=home;v.catalogMode=CatalogMode::search;v.searchQuery="WITCHER";ui.searchInput="WITCHER";ui.keyRow=3;ui.keyCol=9;c.shot("11-search-results",v,ui);
     ui.searchOnResults=true;ui.selected=9;c.shot("12-search-browse",v,ui);
     v.games.clear();ui.searchOnResults=false;v.hasNext=false;c.shot("13-search-nothing",v,ui);
-    ui={};ui.tab=ConsoleTab::settings;c.shot("14-settings",home,ui);ui.settingRow=6;c.shot("15-settings-sync",home,ui);
-    v=home;v.limits.device.display120=v.limits.device.vrr=false;v.preferences.sync=SyncMode::vsync;v.preferences.fps=60;v.regions.clear();v.measuring=true;ui.settingRow=9;c.shot("16-settings-60hz",v,ui);
+    ui={};ui.tab=ConsoleTab::settings;c.shot("14-settings",home,ui);ui.settingRow=static_cast<unsigned>(Setting::engine);c.shot("14b-settings-connection",home,ui);ui.settingRow=static_cast<unsigned>(Setting::sync);c.shot("15-settings-sync",home,ui);
+    v=home;v.limits.device.display120=v.limits.device.vrr=false;v.preferences.sync=SyncMode::vsync;v.preferences.fps=60;v.regions.clear();v.measuring=true;ui.settingRow=static_cast<unsigned>(Setting::vibration);c.shot("16-settings-60hz",v,ui);
     auto fourK=home;fourK.limits.device={Console::seriesX,true,true,true,true,3840,2160,120};
     fourK.preferences=presetFor(Preset::best,fourK.limits,{});
     ui.settingRow=1;c.shot("16b-settings-4k",fourK,ui);

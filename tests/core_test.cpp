@@ -50,6 +50,33 @@ void concurrentReplies() {
     std::thread login(parse,refresh,"expires_in");
     go=true;parse(catalog,"data");login.join();
 }
+// A failing sign-in is retried less and less often while NVIDIA answers, and quickly when nothing answers.
+void signInRetries() {
+    struct Fake {
+        Response failure{};unsigned requests=0;std::string reply;
+        static Response request(void* ctx,const char*,const char* url,const char*,const char*,const char*) {
+            auto& f=*static_cast<Fake*>(ctx);++f.requests;
+            auto json=[&](const char* text){f.reply=text;return Response{200,f.reply.data(),f.reply.size()};};
+            if(f.failure.status||f.failure.error)return f.failure;
+            const std::string_view u(url);
+            if(u.ends_with("/authorize"))return json(R"({"interval":1,"device_code":"fake","user_code":"test","verification_uri":"https://login.nvidia.com/"})");
+            if(u.ends_with("/token"))return json(R"({"access_token":"fake","refresh_token":"fake","expires_in":120})");
+            if(u.ends_with("/userinfo"))return json(R"({"sub":"A"})");
+            return json("{}");
+        }
+    } fake;
+    Login login(Fake::request,&fake);
+    std::uint64_t now=100;
+    login.begin("00000000-0000-0000-0000-000000000000",now);login.tick(now+=2);
+    CHECK(login.view().state==State::authenticated);
+    const auto nextTry=[&]{const auto start=now,before=static_cast<std::uint64_t>(fake.requests);while(fake.requests==before)login.tick(++now);return now-start;};
+    fake.failure={429};nextTry();
+    for(unsigned wait:{30u,60u,120u,240u,300u,300u})CHECK(nextTry()==wait);
+    fake.failure={};nextTry();CHECK(login.view().state==State::authenticated);
+    fake.failure={0,nullptr,0,"no network"};nextTry();
+    for(int i=0;i<3;++i)CHECK(nextTry()==30);
+    fake.failure={429};CHECK(nextTry()==30&&nextTry()==30&&nextTry()==60); // success started the waits over
+}
 void libraryNavigation() {
     CHECK(artworkUrl("https://img.nvidiagrid.net/apps/example/cover.jpg"));
     CHECK(!artworkUrl("https://example.com/apps/cover.jpg"));
@@ -190,7 +217,16 @@ void preferences(const std::string& root) {
     CHECK(streamSettings(p).engine==StreamEngine::classic&&streamSettings(p).width==3840);
     CHECK(settingHelp(Setting::frameRate,p,sixty).find("60 Hz")!=std::string::npos);
     change(p,Setting::resolution,-1,sixty,{});
-    CHECK(p.height==1440&&p.fps==120&&streamSettings(p).engine==StreamEngine::webrtc);
+    CHECK(p.height==1440&&p.fps==120&&streamSettings(p).engine==StreamEngine::automatic);
+    // Native 1080p120 does not start, so it is not tried.
+    p.height=1080;CHECK(streamSettings(p).engine==StreamEngine::webrtc&&settingHelp(Setting::engine,p,sixty).find("120 FPS")!=std::string::npos);
+    p.fps=60;CHECK(streamSettings(p).engine==StreamEngine::automatic);p.height=1440;p.fps=120;
+    // WebRTC only stops at 1440p, and choosing 4K wins over it.
+    change(p,Setting::engine,1,sixty,{});CHECK(p.height==1440&&streamSettings(p).engine==StreamEngine::webrtc);
+    change(p,Setting::resolution,1,sixty,{});CHECK(p.height==2160&&streamSettings(p).engine==StreamEngine::classic);
+    change(p,Setting::engine,1,sixty,{});CHECK(p.height==1440&&p.mbps==75&&streamSettings(p).engine==StreamEngine::webrtc);
+    CHECK(currentPreset(p,sixty)==Preset::custom&&presetFor(Preset::best,x,p).engine==EngineChoice::automatic);
+    p.height=2160;CHECK(unavailable(p,sixty));constrain(p,sixty);CHECK(p.engine==EngineChoice::automatic);p.height=1440;
     // Distinct modes must never combine into a fictional 4K120 capability.
     Limits tv=sixty;
     const display::Mode uhd{3840,2160,59.94},fast{1920,1080,120},both{3840,2160,119.88};
@@ -223,7 +259,7 @@ void preferences(const std::string& root) {
     change(p,Setting::region,-1,s,regions);CHECK(p.region=="US West");
     CHECK(settingRows(p,s,regions).size()==static_cast<std::size_t>(Setting::count));
     CHECK(settingHelp(Setting::bitrate,first,s).find("13.5 GB")!=std::string::npos);
-    const auto path=root+"/settings.txt";p.height=1440;p.fps=120;p.mbps=75;p.deadzone=4;p.vibration=false;p.sync=SyncMode::vrr;
+    const auto path=root+"/settings.txt";p.height=1440;p.fps=120;p.mbps=75;p.deadzone=4;p.vibration=false;p.sync=SyncMode::vrr;p.engine=EngineChoice::webrtc;
     CHECK(first.sync==SyncMode::vsync);
     {
         Preferences t=first;
@@ -244,8 +280,8 @@ void preferences(const std::string& root) {
     CHECK(savePreferences(path.c_str(),native)&&loadPreferences(path.c_str(),sixty)==native);
     // Legacy tearing=1 preference migrates cleanly to SyncMode::vrr.
     { std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("tearing=1\n",f);std::fclose(f); }
-    CHECK(loadPreferences(path.c_str(),x).sync==SyncMode::vrr);
-    std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("height=99999\nfps=-3\nmbps=junk\ncodec=9\nregion=../../x\nnonsense\n",f);std::fclose(f);
+    CHECK(loadPreferences(path.c_str(),x).sync==SyncMode::vrr&&loadPreferences(path.c_str(),x).engine==EngineChoice::automatic);
+    std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("height=99999\nfps=-3\nmbps=junk\ncodec=9\nengine=7\nregion=../../x\nnonsense\n",f);std::fclose(f);
     CHECK(loadPreferences(path.c_str(),x)==first);
     std::remove(path.c_str());CHECK(loadPreferences(path.c_str(),x)==first);
 }
@@ -253,6 +289,6 @@ int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    concurrentReplies();libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
+    concurrentReplies();signInRetries();libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
     std::puts("core tests passed");
 }

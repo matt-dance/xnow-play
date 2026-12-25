@@ -260,7 +260,7 @@ void streamAttempt(const Environment& env,Exchange& exchangeTo,const std::string
     result.rtspSetup=outcome.setup;result.rtspAnnounce=outcome.announce;result.rtspPlay=outcome.play;
     result.frames=outcome.frames;result.keyframes=outcome.keyframes;result.streamFps=outcome.fps;
     result.decoded=outcome.sink.decoded;result.presented=outcome.sink.presented;result.userQuit=outcome.userQuit;result.hdrPresented=outcome.sink.hdr;
-    result.serverEnded=outcome.serverEnded;
+    result.serverEnded=outcome.serverEnded;result.timeRanOut=outcome.timeRanOut;
     if(!outcome.userQuit)std::snprintf(result.reason,sizeof(result.reason),"%s",outcome.reason);
     note(env,"CLASSIC-PROBE stream result %s",outcome.message);
 }
@@ -497,6 +497,14 @@ std::string createBody(const ProbeTarget& target,int appId,const char* title,boo
     std::string body=text?text:"";cJSON_free(text);return body;
 }
 void describe(const cJSON* session,const Note sink,void* context) {describeTo(session,sink,context);}
+// The flags and list Cloud::parseAds reads.
+static bool adsRequired(const cJSON* session) noexcept {
+    for(const cJSON* value:{obj(session,"sessionAdsRequired"),obj(session,"isAdsRequired"),obj(obj(session,"sessionProgress"),"isAdsRequired"),obj(obj(session,"progressInfo"),"isAdsRequired")}) {
+        if(cJSON_IsBool(value))return cJSON_IsTrue(value);
+        if(cJSON_IsNumber(value))return value->valueint!=0;
+    }
+    return cJSON_GetArraySize(obj(session,"sessionAds"))>0;
+}
 SeatProgress seatProgress(const cJSON* session) {
     SeatProgress p;
     const int step=field(obj(session,"seatSetupInfo"),"seatSetupStep");p.setupStep=step>=0&&step<=6?step:-1;
@@ -561,13 +569,16 @@ Result run(const Environment& env,const char* allocationBase,const char* keyboar
         }
         if(root.p&&conflict(root.p)){result.conflict=true;std::snprintf(result.reason,sizeof(result.reason),"another cloud session is active");FINISH("another cloud session is active; stop it first (nothing allocated)");}
         // A rejected create can name a session. Never adopt or delete it.
-        if(!r.error&&r.status>=200&&r.status<300&&field(status,"statusCode")==1&&cJSON_IsObject(session)&&safeId(str(session,"sessionId")))std::snprintf(sessionId,sizeof(sessionId),"%s",str(session,"sessionId"));
+        if(!r.error&&r.status>=200&&r.status<300&&(field(status,"statusCode")==1||patching(status))&&cJSON_IsObject(session)&&safeId(str(session,"sessionId")))std::snprintf(sessionId,sizeof(sessionId),"%s",str(session,"sessionId"));
         if(cJSON_IsObject(session)){describeTo(session,env.note,env.noteContext);capture(session,result);}
         if(sent.hdr&&cJSON_IsObject(session)){hdrEcho(env,session,"create",sent.hdrRequest);result.hdrEcho=seatHdr(session);}
         if(cJSON_IsObject(session))audioEcho(env,session,"create",target.audioChannels);
         char learned[512];
         if(*sessionId&&controlBase(session,learned,sizeof(learned))&&(!env.trust||env.trust(env.context,learned)))std::snprintf(control,sizeof(control),"%s",learned);
         if(!*sessionId){
+            // As Cloud::start: these answers do not rule out that a seat was allocated.
+            result.rateLimited=rateLimited(status);
+            result.uncertain=r.error||(r.status>=200&&r.status<300)||r.status==408||r.status==425||r.status==429||r.status>=500;
             if(r.error)std::snprintf(result.reason,sizeof(result.reason),"NVIDIA could not be reached");
             else if(!result.notEntitled)std::snprintf(result.reason,sizeof(result.reason),"NVIDIA refused the classic session (code %d)",field(status,"statusCode"));
             FINISH("CloudMatch refused the native classic identity (http %ld code %d)",r.status,field(status,"statusCode"));
@@ -575,7 +586,7 @@ Result run(const Environment& env,const char* allocationBase,const char* keyboar
     }
     if(env.record&&!env.record(env.seatContext,sessionId,control)) {
         result.allocated=true;
-        result.released=env.release&&env.release(env.seatContext);
+        result.released=env.release&&env.release(env.seatContext,result);
         FINISH("Could not record native session");
     }
     result.hdrShape=sent.hdrRequest;
@@ -664,25 +675,32 @@ Result attach(const Environment& env,const char* control,const char* allocationB
     };
     int lastStatus=result.status;
     bool cancelled=false;
-    for(unsigned poll=0;poll<env.maxPolls&&result.status!=2&&result.status!=3&&result.status!=7;++poll) {
+    for(unsigned polls=0;polls<env.maxPolls&&result.status!=2&&result.status!=3&&result.status!=7;) {
         if(env.sleep)env.sleep(env.sleepContext,env.pollIntervalMs);
-        if(env.cancelled&&env.cancelled(env.cancelContext)){cancelled=result.userQuit=true;note(env,"CLASSIC-PROBE cancelled by the user while the seat was starting (poll %u)",poll);break;}
+        if(env.cancelled&&env.cancelled(env.cancelContext)){cancelled=result.userQuit=true;note(env,"CLASSIC-PROBE cancelled by the user while the seat was starting");break;}
+        ++polls;
         char pollUrl[768];std::snprintf(pollUrl,sizeof(pollUrl),"%sv2/session/%s",control,sessionId);
         const auto r=env.request(env.context,"GET",pollUrl,nullptr,jwt,device);
         Json root(r);const auto* session=obj(root.p,"session");
+        const bool updating=!r.error&&r.status>=200&&r.status<300&&patching(obj(root.p,"requestStatus"));
+        if(updating)polls=0;
         if(r.error||r.status<200||r.status>=300||!cJSON_IsObject(session)) {
             note(env,"CLASSIC-PROBE poll http=%ld statusCode=%d%s",r.status,field(obj(root.p,"requestStatus"),"statusCode"),r.error?" transport-error":"");
             if(r.status==404)break;
             continue;
         }
         capture(session,result);
+        auto progress=seatProgress(session);progress.updating=updating;
+        // Giving up while waiting for a rig or a game update would lose the user's place, so only setting it up has a deadline.
+        if(progress.stage==Stage::waiting)polls=0;
+        if(result.status<2&&adsRequired(session)){result.adsRequired=true;std::snprintf(result.reason,sizeof(result.reason),"the queue plays ads");break;}
         if(env.progress) {
             char line[96];const int queue=field(session,"queuePosition",field(obj(session,"seatSetupInfo"),"queuePosition"));
             if(queue>0)std::snprintf(line,sizeof(line),"Classic session: queue position %d...",queue);
             else std::snprintf(line,sizeof(line),"Classic session: preparing the seat (status %d)...",result.status);
             env.progress(env.progressContext,line);
         }
-        if(env.stage&&result.status!=2&&result.status!=3&&result.status!=7)env.stage(env.progressContext,seatProgress(session));
+        if(env.stage&&result.status!=2&&result.status!=3&&result.status!=7)env.stage(env.progressContext,progress);
         if(result.status!=lastStatus||result.status==2||result.status==3) {
             describeTo(session,env.note,env.noteContext);lastStatus=result.status;
             if(target.hdr&&(result.status==2||result.status==3)){hdrEcho(env,session,"ready",result.hdrShape);result.hdrEcho=seatHdr(session);}
@@ -703,12 +721,12 @@ Result attach(const Environment& env,const char* control,const char* allocationB
     }
     result.ready=!cancelled&&(result.status==2||result.status==3);
     // An entitlement refusal can still name a session (live: 403 code 18 with a sessionId, then poll 404): keep its reason.
-    if(!result.ready&&!cancelled&&!result.notEntitled)std::snprintf(result.reason,sizeof(result.reason),"the cloud seat did not become ready (status %d)",result.status);
+    if(!result.ready&&!cancelled&&!result.notEntitled&&!result.adsRequired)std::snprintf(result.reason,sizeof(result.reason),"the cloud seat did not become ready (status %d)",result.status);
     if(result.ready&&env.seatReady)env.seatReady(env.seatContext,sessionId);
     if(result.ready&&env.stage){SeatProgress connecting;connecting.stage=Stage::connecting;env.stage(env.progressContext,connecting);}
     if(result.ready&&env.rtsp.open&&env.rtsp.send&&env.rtsp.receive&&env.rtsp.close)probeRtsp(env,sessionId,target,result);
     // Always release the seat, on the learned control origin first, then the allocation origin.
-    result.released=env.release?env.release(env.seatContext):release();
+    result.released=env.release?env.release(env.seatContext,result):release();
     if(env.level>=3&&result.rtspDescribe==200)
         FINISH("%s %dx%d@%d bitDepth=%d rtsp=%d/%d setup=%d announce=%d play=%d frames=%llu key=%llu fps=%.1f decoded=%u presented=%u released=%d",
                result.ready?"granted":"not ready",result.width,result.height,result.fps,result.bitDepth,result.rtspOptions,result.rtspDescribe,

@@ -481,7 +481,7 @@ void Interface::search(const Snapshot& v,const UiState& ui) {
     else notice("Find any game on GeForce NOW","Matching games appear here. Those you already own are marked.",{},640);
 }
 void Interface::settings(const Snapshot& v,unsigned selected) {
-    constexpr float rowH=60,listW=1072;
+    constexpr float rowH=56,listW=1072;
     const auto rows=opennow::settingRows(v.preferences,v.limits,v.regions);
     const auto heading=[](unsigned row)->const char*{return row==static_cast<unsigned>(opennow::Setting::preset)?"Picture":row==static_cast<unsigned>(opennow::Setting::sync)?"While playing":row==static_cast<unsigned>(opennow::Setting::deadzone)?"Controller":nullptr;};
     std::vector<float> at;float y=132;

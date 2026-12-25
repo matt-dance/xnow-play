@@ -78,7 +78,8 @@ private:
     bool deferPersistence_ = false;
     bool restoring_ = false;
     std::uint64_t deadline_ = 0, nextPoll_ = 0;
-    unsigned interval_ = 5;
+    unsigned interval_ = 5, retries_ = 0;
+    unsigned retryDelay(bool answered) noexcept;
 };
 bool encodeForm(const char* source, char* destination, std::size_t capacity) noexcept;
 bool trustedVerificationUrl(const char* url) noexcept;

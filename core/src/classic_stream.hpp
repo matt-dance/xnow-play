@@ -90,6 +90,7 @@ struct Outcome {
     int setup=-1,announce=-1,play=-1;
     unsigned long long datagrams=0,decrypted=0,decryptFailed=0,stunOk=0,frames=0,keyframes=0,bytes=0;
     unsigned long long audioPackets=0,inputPackets=0,rumble=0;bool userQuit=false,serverEnded=false;
+    bool timeRanOut=false; // serverEnded after an idle or session time warning
     double fps=0;unsigned width=0,height=0;
     SinkStats sink{};
     char message[192]{};

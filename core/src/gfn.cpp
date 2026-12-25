@@ -100,7 +100,7 @@ struct Login::AsyncRefresh {
         snapshot.serviceWallExpiry_ = owner.serviceWallExpiry_;
         snapshot.serviceJwt_ = owner.serviceJwt_;
         snapshot.nextPoll_ = owner.nextPoll_;
-        snapshot.restoring_ = owner.restoring_;
+        snapshot.restoring_ = owner.restoring_; snapshot.retries_ = owner.retries_;
         snapshot.now_ = time;
         snapshot.deferPersistence_ = true;
     }
@@ -140,7 +140,7 @@ void Login::publishAsync(std::uint64_t now, bool wait) noexcept {
     serviceExpiresAt_ = result.serviceExpiresAt_;
     serviceWallExpiry_ = result.serviceWallExpiry_;
     serviceJwt_ = result.serviceJwt_;
-    restoring_ = result.restoring_;
+    restoring_ = result.restoring_; retries_ = result.retries_;
     if (result.persistence_ == Persistence::forget) forget();
     if (result.persistence_ == Persistence::save) view_.sessionSaved = save();
     if (view_.state == State::authenticated) authenticated(now);
@@ -202,7 +202,14 @@ void Login::erase() noexcept {
     secureErase(session_.clientToken, sizeof(session_.clientToken));
     secureErase(session_.subject, sizeof(session_.subject));
     refreshAt_ = accessExpiresAt_ = serviceExpiresAt_ = serviceWallExpiry_ = 0;
-    serviceJwt_ = false; restoring_ = false;
+    serviceJwt_ = false; restoring_ = false; retries_ = 0;
+}
+// NVIDIA throttles repeated sign-in requests, so wait longer each time it answers with a failure.
+// Without an answer the network is the likely cause, and a quick retry costs NVIDIA nothing.
+unsigned Login::retryDelay(bool answered) noexcept {
+    if (!answered) return 30;
+    const unsigned delay = std::min(30U << std::min(retries_,4U),300U);
+    ++retries_; return delay;
 }
 void Login::fail(const char* message, State state) noexcept {
     erase(); view_ = {}; view_.state = state;
@@ -323,12 +330,12 @@ void Login::authenticated(std::uint64_t now) noexcept {
     const bool saved = view_.sessionSaved;
     view_ = {}; view_.profileVerified = true; view_.sessionSaved = saved;
     if (!serviceValid(now)) {
-        restoring_ = true; view_.state = State::requesting; refreshAt_ = nextPoll_ = now + 30;
+        restoring_ = true; view_.state = State::requesting; refreshAt_ = nextPoll_ = now + retryDelay(true);
         view_.canSignOut = true;
         copy(view_.message,"NVIDIA cloud token expired. Retrying; B to sign out");
         return;
     }
-    restoring_ = false; view_.state = State::authenticated;
+    restoring_ = false; retries_ = 0; view_.state = State::authenticated;
     copy(view_.message,saved ? "NVIDIA login saved. Loading games..." :
         "NVIDIA verified; login could not be saved. Loading games...");
 }
@@ -354,7 +361,7 @@ bool Login::verify(std::uint64_t now, bool refreshing) noexcept {
         if (r.status == 401 && !r.error) {
             forget(); fail("Saved NVIDIA login expired. Press A to sign in");
         } else {
-            view_.state = State::requesting; restoring_ = true; nextPoll_ = now + 30;
+            view_.state = State::requesting; restoring_ = true; nextPoll_ = now + retryDelay(!r.error);
             view_.canSignOut = true;
             if (refreshing) view_.sessionSaved = save();
             copy(view_.message,"Could not verify saved login. Retrying; B to sign out");
@@ -376,7 +383,7 @@ void Login::refresh(std::uint64_t now) noexcept {
     if ((!*session_.clientToken || !*session_.subject) && !*session_.refreshToken) { verify(now); refreshAt_ = now + 300; return; }
     char encoded[16384*3], subject[sizeof(session_.subject)*3], body[16384*3+4096];
     unsigned attempted = 0;
-    bool allRejected = true;
+    bool allRejected = true, answered = false;
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
         const bool client = attempt == 0;
         if (client ? !*session_.clientToken || !*session_.subject : !*session_.refreshToken) continue;
@@ -387,7 +394,7 @@ void Login::refresh(std::uint64_t now) noexcept {
         else std::snprintf(body,sizeof(body),"grant_type=refresh_token&refresh_token=%s&client_id=%s",encoded,clientId);
         const auto r = request_(context_,"POST","https://login.nvidia.com/token",body,nullptr,nullptr);
         secureErase(encoded,sizeof(encoded)); secureErase(subject,sizeof(subject)); secureErase(body,sizeof(body));
-        ++attempted;
+        ++attempted; answered = answered || !r.error;
         if (!r.error && r.status == 200 && acceptTokens(r,true,now)) {
             verify(now,true); return;
         }
@@ -403,7 +410,7 @@ void Login::refresh(std::uint64_t now) noexcept {
         forget(); fail("Saved NVIDIA login expired. Press A to sign in"); return;
     }
     // Keep disk credentials on outages, malformed replies and unexpected server errors.
-    nextPoll_ = now + 30; refreshAt_ = now + 30;
+    nextPoll_ = refreshAt_ = now + retryDelay(answered);
     if (view_.state != State::authenticated || !serviceValid(now)) {
         restoring_ = true; view_.state = State::requesting;
         view_.canSignOut = true;

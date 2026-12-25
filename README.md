@@ -9,7 +9,7 @@ controller and low input delay. You need your own GeForce NOW account and a cons
 > It uses a Windows browser identity for WebRTC and a native Windows identity for NVST. NVIDIA may restrict
 > unofficial clients. You use it at your own account's risk.
 
-**Status: early testing.** The interface has been tried on Series S and X. Native 4K playback needs console testing.
+**Status: early testing.** The interface has been tried on Series S and X. Native streaming below 4K needs console testing.
 
 ## Install on the console
 
@@ -52,13 +52,18 @@ Changes are saved at once. Picture settings apply to the next game you start, th
 | Frame rate | 30, 60, 120 FPS |
 | Maximum bitrate | 5 to 100 Mb/s |
 | Video codec | Automatic, H.264 (up to 1080p60), HEVC |
+| Connection | Automatic (NVIDIA's native connection first, WebRTC if it cannot start) or WebRTC only |
 | Data center | Automatic, or any NVIDIA offers your account, with measured delay |
 | Display sync | VSync, VSync at 120 Hz, VRR |
 | Also | Stream statistics, stick dead zone, vibration |
 
 **To test 4K120**, select **3840 x 2160**, then **120 FPS** with **Automatic (HEVC)**. This sets a
-100 Mb/s ceiling and uses experimental native NVST streaming. Select 1440p or lower to use WebRTC again.
+100 Mb/s ceiling. 4K always uses NVIDIA's native connection (NVST) and has no WebRTC fallback.
 The GeForce NOW plan must include the combination. The game and server may deliver fewer frames.
+
+**Connection** on Automatic tries NVST first and switches to WebRTC by itself if no picture arrives, which can
+take up to a minute. That mode then starts over WebRTC directly until the app is closed. 120 FPS below 1440p
+always uses WebRTC. Choose **WebRTC only** if games start slowly or the picture is not right.
 
 Settings shows the current HDMI output and the 120 Hz modes Xbox reports. Presets take those modes into
 account. Manual stream choices remain available even when the TV reports only 60 Hz. Open the Quick Menu
@@ -91,8 +96,12 @@ build/xnow-cli --game "slime rancher" --seconds 30  # stream one game to state/v
 build/xnow-cli --regions              # data centers and their delay
 build/xnow-cli --height 1440 --fps 120 --mbps 75   # remembered for the next game
 build/xnow-cli --height 2160 --fps 120 --mbps 100 --codec hevc --game "slime rancher" --seconds 15
+build/xnow-cli --engine webrtc         # or auto, the default
 ffplay state/video.hevc
 ```
+
+Every `--game` run starts a real cloud session. NVIDIA refuses starts for a while after several in a few
+minutes, so leave time between runs.
 
 On a Mac the login is a plain file, `state/account.bin`, that only you can read. On Xbox it is encrypted with DPAPI.
 
@@ -109,7 +118,7 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 
 ## Known limits
 
-- SDR and stereo only. WebRTC goes up to 1440p120. Native 4K120 has been received on a Mac with the CLI.
+- SDR and stereo only. WebRTC goes up to 1440p120. The native connection does not work at 1080p120.
 - No keyboard or mouse.
 - One controller.
 - Plans whose queue shows ads cannot start a game, because the app does not play them.

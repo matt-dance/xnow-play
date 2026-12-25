@@ -65,8 +65,8 @@ int main(int argc,char** argv) {
         else if(a=="--game"&&i+1<argc)game=argv[++i];
         else if(a=="--state"&&i+1<argc)root=argv[++i];
         else if(a=="--regions")listRegions=true;
-        else if((a=="--height"||a=="--fps"||a=="--mbps"||a=="--codec"||a=="--region"||a=="--console")&&i+1<argc)changes.emplace_back(a,argv[++i]);
-        else {std::cout<<"usage: xnow-cli [--game NAME] [--seconds N] [--state DIR] [--regions]\n       [--height 720|1080|1440|2160] [--fps 30|60|120] [--mbps 5-100] [--codec auto|h264|hevc] [--region NAME|auto] [--console s|x]\nSettings are remembered. Run from the repository root. Lists your library, or streams the first game whose title contains NAME to DIR/video.h264 or .hevc.\n";return a=="--help"?0:2;}
+        else if((a=="--height"||a=="--fps"||a=="--mbps"||a=="--codec"||a=="--engine"||a=="--region"||a=="--console")&&i+1<argc)changes.emplace_back(a,argv[++i]);
+        else {std::cout<<"usage: xnow-cli [--game NAME] [--seconds N] [--state DIR] [--regions]\n       [--height 720|1080|1440|2160] [--fps 30|60|120] [--mbps 5-100] [--codec auto|h264|hevc] [--engine auto|webrtc] [--region NAME|auto] [--console s|x]\nSettings are remembered. Run from the repository root. Lists your library, or streams the first game whose title contains NAME to DIR/video.h264 or .hevc.\n";return a=="--help"?0:2;}
     }
     std::filesystem::create_directories(root);
 #ifndef _WIN32
@@ -84,6 +84,7 @@ int main(int argc,char** argv) {
             if(key=="--fps")p.fps=std::atoi(value.c_str());
             if(key=="--mbps")p.mbps=std::atoi(value.c_str());
             if(key=="--codec")p.codec=value=="h264"?CodecChoice::h264:value=="hevc"?CodecChoice::hevc:CodecChoice::automatic;
+            if(key=="--engine")p.engine=value=="webrtc"?EngineChoice::webrtc:EngineChoice::automatic;
             if(key=="--region")p.region=value=="auto"?"":value;
         }
         if(const char* why=unavailable(p,app.snapshot().limits)){std::cout<<why<<"\n";return 2;}

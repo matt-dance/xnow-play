@@ -18,11 +18,14 @@ struct Device {
 };
 // automatic: H.264 up to 1080p60, HEVC above it.
 enum class CodecChoice { automatic, h264, hevc };
+// automatic: native NVST, with WebRTC as the fallback below 4K. 4K exists only over NVST.
+enum class EngineChoice { automatic, webrtc };
 // Display presentation sync mode while streaming.
 enum class SyncMode { vsync, vsync120, vrr };
 struct Preferences {
     int height=1080,fps=60,mbps=30;
     CodecChoice codec=CodecChoice::automatic;
+    EngineChoice engine=EngineChoice::automatic;
     std::string region;                       // empty: NVIDIA chooses
     int deadzone=8;                           // percent
     bool vibration=true,stats=false;
@@ -34,7 +37,7 @@ struct Region { std::string name; unsigned latencyMs=0; bool operator==(const Re
 struct Limits { Device device; Subscription plan; };
 enum class Preset { compatible, balanced, best, custom };
 // In the order they are listed.
-enum class Setting { preset, resolution, frameRate, bitrate, codec, region, sync, stats, deadzone, vibration, count };
+enum class Setting { preset, resolution, frameRate, bitrate, codec, engine, region, sync, stats, deadzone, vibration, count };
 // False for picture settings, which are part of the request for the next game.
 constexpr bool appliesInGame(Setting s) noexcept {return s>=Setting::sync;}
 

@@ -23,7 +23,9 @@ struct Sinks:VideoSink,AudioSink {
     bool start(audio::Receiver&) override {return false;}
     void stop() override {}
 };
+enum class Native {refuse,queue,stall,unclear,conflict,ads,keepsSeat};
 struct Server {
+    std::atomic<Native> native{Native::refuse};std::atomic_uint nativeCreates{0},nativeSeats{0};
     std::atomic_uint64_t seconds{100};
     std::atomic_uint deletes{0},nativeDeletes{0};
     std::atomic_uint launches{0};
@@ -51,21 +53,29 @@ struct Server {
             R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
         if(url.find("/subscriptions?")!=url.npos)return json(self.secondUser?R"({"membershipTier":"FREE"})":R"({"membershipTier":"ULTIMATE"})");
         if(std::string_view(method)=="DELETE") {
-            if(url.ends_with("/native")){++self.nativeDeletes;return {204};}
+            if(url.ends_with("/native")){if(self.native==Native::keepsSeat)return {503};++self.nativeDeletes;return {204};}
             CHECK(url.ends_with("/leftover")||url.ends_with("/seat4")); // never delete an expired queue or another user's session
             return {++self.deletes==1?503L:204L};
         }
         if(url.find("/v2/session?")!=url.npos) {
             const std::string_view payload(body);
             if(payload.find(R"("streamerVersion":"14")")!=payload.npos) {
-                CHECK(payload.find(R"("widthInPixels":3840)")!=payload.npos&&payload.find(R"("framesPerSecond":120)")!=payload.npos);
+                const Native mode=self.native;const bool uhd=mode==Native::queue;++self.nativeCreates;
+                CHECK(payload.find(uhd?R"("widthInPixels":3840)":R"("widthInPixels":1920)")!=payload.npos&&payload.find(uhd?R"("framesPerSecond":120)":R"("framesPerSecond":60)")!=payload.npos);
+                if(mode==Native::refuse)return json(R"({"requestStatus":{"statusCode":4}})",400);
+                if(mode==Native::unclear)return {503};
+                if(mode==Native::conflict)return json(R"({"requestStatus":{"statusCode":11}})",403);
+                ++self.nativeSeats;
                 return json(R"({"requestStatus":{"statusCode":1},"session":{"status":1,"sessionId":"native"}})");
             }
+            CHECK(self.nativeDeletes==self.nativeSeats); // the native seat is gone before another one is asked for
             ++self.launches;
             if(self.launches==3)return {0,nullptr,0,"Could not connect to 192.0.2.1"};
             return json(std::string(R"({"requestStatus":{"statusCode":1},"session":{"status":"queued","queuePosition":4,"sessionId":"seat)")+
                         std::to_string(self.launches)+R"("}})");
         }
+        if(url.ends_with("/native"))return json(self.native==Native::queue?R"({"session":{"status":1,"queuePosition":7,"sessionId":"native"}})":
+            self.native==Native::ads?R"({"session":{"status":1,"queuePosition":7,"sessionAdsRequired":true,"sessionId":"native"}})":R"({"session":{"status":1,"sessionId":"native"}})");
         if(url.ends_with("/seat1"))return {404};
         if(url.ends_with("/seat2"))return json(R"({"requestStatus":{"statusCode":1},"session":{"status":"finished","sessionId":"seat2"}})");
         if(url.ends_with("/seat4")||url.ends_with("/seat5"))return {503};
@@ -221,8 +231,8 @@ int main() {
     {
         const auto saved=app.snapshot().preferences;
         auto uhd=saved;uhd.height=2160;uhd.fps=120;uhd.mbps=100;uhd.codec=CodecChoice::automatic;
-        app.setPreferences(uhd);app.launch(0,app.snapshot().games.at(0));
-        waitFor(app,[&](const Snapshot& v){return v.screen==Screen::launching&&std::filesystem::exists(path);});
+        server.native=Native::queue;app.setPreferences(uhd);app.launch(0,app.snapshot().games.at(0));
+        waitFor(app,[&](const Snapshot& v){return v.screen==Screen::launching&&v.queuePosition==7&&std::filesystem::exists(path);});
         std::vector<unsigned char> bytes;
         CHECK(secureStore::read(path,bytes,4096)&&bytes.size()>sizeof(old));
         CHECK(std::string_view(reinterpret_cast<const char*>(bytes.data()),7)=="ONSESS3");
@@ -230,21 +240,38 @@ int main() {
         CHECK(server.nativeDeletes==1&&server.launches==0&&!std::filesystem::exists(path));
         app.setPreferences(saved);
     }
+    // WebRTC takes over only when that cannot start a second session or repeat the same refusal.
+    for(auto mode:{Native::unclear,Native::conflict,Native::ads,Native::keepsSeat}) {
+        const unsigned creates=server.nativeCreates;
+        server.native=mode;app.launch(0,app.snapshot().games.at(0));screen(app,Screen::error);
+        CHECK(server.nativeCreates==creates+1&&server.launches==0&&std::filesystem::exists(path)==(mode==Native::keepsSeat));
+        server.native=Native::refuse;app.back(); // also retries ending a seat
+        screen(app,Screen::library);CHECK(server.nativeDeletes==server.nativeSeats);
+    }
     auto queue=[&](const char* id){
         app.launch(0,app.snapshot().games.at(0));CHECK(app.snapshot().screen==Screen::launching&&app.snapshot().title=="Alpha");
-        waitFor(app,[](const Snapshot& v){return v.queuePosition==4;});
+        waitFor(app,[](const Snapshot& v){CHECK(v.screen==Screen::launching);return v.queuePosition==4;}); // no other screen in between
         std::vector<unsigned char> bytes;
         CHECK(secureStore::read(path,bytes,4096)&&bytes.size()>sizeof(old));
         CHECK(std::string_view(reinterpret_cast<const char*>(bytes.data()+8),128).starts_with(id));
     };
     for(auto id:{"seat1","seat2"}) {
+        server.native=id[4]=='1'?Native::refuse:Native::stall;
+        if(id[4]=='2'){auto p=app.snapshot().preferences;p.codec=CodecChoice::hevc;app.setPreferences(p);} // another mode gets its own try
         queue(id);server.seconds+=3;screen(app,Screen::error);
         CHECK(!std::filesystem::exists(path));
         app.back();screen(app,Screen::library);
     }
-    app.launch(0,app.snapshot().games.at(0));screen(app,Screen::error);
+    CHECK(server.nativeSeats==4&&server.nativeDeletes==4);
+    // A mode that fell back starts over WebRTC directly from then on.
+    server.nativeCreates=0;
+    app.launch(0,app.snapshot().games.at(0));screen(app,Screen::error);CHECK(server.nativeCreates==0&&server.launches==3);
     app.back();screen(app,Screen::library);
-    queue("seat4");
+    // Choosing WebRTC skips the native attempt.
+    {
+        auto p=app.snapshot().preferences;p.codec=CodecChoice::automatic;p.fps=30;p.engine=EngineChoice::webrtc;app.setPreferences(p);
+    }
+    queue("seat4");CHECK(server.nativeCreates==0);
     server.hold=true;app.back();CHECK(app.snapshot().screen==Screen::ending);
     std::this_thread::sleep_for(std::chrono::milliseconds(30));CHECK(app.snapshot().screen==Screen::ending);
     server.hold=false;screen(app,Screen::library);CHECK(server.deletes==3&&!std::filesystem::exists(path));

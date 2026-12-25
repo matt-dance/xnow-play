@@ -35,6 +35,7 @@ const char* unavailable(const Preferences& p,const Limits& limits) noexcept {
     if(!listed(heights,p.height)||!listed(rates,p.fps)||p.mbps<minMbps||p.mbps>maxMbps)return "Unsupported value";
     // Microsoft documents H.264 decoding on Xbox up to 1080p60, HEVC well past 1440p120's pixel rate.
     if(p.codec==CodecChoice::h264&&(p.height>1080||p.fps>60))return "H.264 on Xbox is limited to 1080p at 60 FPS";
+    if(p.engine==EngineChoice::webrtc&&p.height>1440)return "WebRTC is limited to 1440p";
     if(!subscriptionAllows(limits.plan,widthFor(p.height),p.height,p.fps))return "Your GeForce NOW plan does not include this";
     return nullptr;
 }
@@ -46,10 +47,11 @@ void constrain(Preferences& p,const Limits& limits) {
     if(!validRegionName(p.region.c_str()))p.region.clear();
     fit(p,limits);
     if(p.codec==CodecChoice::h264&&(p.height>1080||p.fps>60))p.codec=CodecChoice::automatic;
+    if(p.height>1440)p.engine=EngineChoice::automatic;
     if((p.sync==SyncMode::vsync120&&!limits.device.display120)||(p.sync==SyncMode::vrr&&!limits.device.vrr))p.sync=SyncMode::vsync;
 }
 Preferences presetFor(Preset preset,const Limits& limits,const Preferences& keep) {
-    Preferences p=keep;p.codec=CodecChoice::automatic;
+    Preferences p=keep;p.codec=CodecChoice::automatic;p.engine=EngineChoice::automatic;
     switch(preset) {
     case Preset::compatible:p.height=1080;p.fps=60;break;
     // Series S aims games at 1440p with less GPU to spare, so it trades frame rate for sharpness first.
@@ -90,6 +92,7 @@ void change(Preferences& p,Setting setting,int direction,const Limits& limits,co
         const int height=next(heights,p.height,[&](int h){return pictureAllowed(h,30,limits);});
         if(height==p.height)break;
         p.height=height;while(!pictureAllowed(p.height,p.fps,limits)&&p.fps>30)p.fps=p.fps>60?60:30;
+        if(p.height>1440)p.engine=EngineChoice::automatic;
         freeCodec();p.mbps=suggestedMbps(p.height,p.fps);break;
     }
     case Setting::frameRate: {
@@ -106,6 +109,10 @@ void change(Preferences& p,Setting setting,int direction,const Limits& limits,co
         if(p.codec==CodecChoice::h264){p.height=std::min(p.height,1080);p.fps=std::min(p.fps,60);fit(p,limits);}
         break;
     }
+    case Setting::engine:
+        p.engine=p.engine==EngineChoice::automatic?EngineChoice::webrtc:EngineChoice::automatic;
+        if(p.engine==EngineChoice::webrtc&&p.height>1440){p.height=1440;fit(p,limits);p.mbps=suggestedMbps(p.height,p.fps);}
+        break;
     case Setting::region: {
         int at=-1;for(std::size_t i=0;i<regions.size();++i)if(regions[i].name==p.region)at=static_cast<int>(i);
         const int n=static_cast<int>(regions.size())+1;at=(at+1+step+n)%n; // slot 0 is automatic
@@ -122,10 +129,12 @@ void change(Preferences& p,Setting setting,int direction,const Limits& limits,co
     case Setting::count:break;
     }
 }
+// NVIDIA ends native sessions at 1080p120 before the first picture, so do not spend a game start on trying.
+static bool nativeWorks(const Preferences& p) noexcept {return p.height>=1440||p.fps<120;}
 StreamSettings streamSettings(const Preferences& p) noexcept {
     StreamSettings s;s.width=widthFor(p.height);s.height=p.height;s.fps=p.fps;s.bitrate_kbps=p.mbps*1000;
     s.mode=usesHevc(p)?VideoMode::hevcMain10SdrHardware:VideoMode::h264Hardware;
-    s.engine=p.height==2160?StreamEngine::classic:StreamEngine::webrtc;
+    s.engine=p.height>1440?StreamEngine::classic:p.engine==EngineChoice::webrtc||!nativeWorks(p)?StreamEngine::webrtc:StreamEngine::automatic;
     s.quality=QualityMode::original;s.network=NetworkPolicy::fixed;return s;
 }
 const char* consoleName(Console c) noexcept {return c==Console::seriesS?"Xbox Series S":c==Console::seriesX?"Xbox Series X":"This device";}
@@ -144,14 +153,15 @@ std::vector<SettingRow> settingRows(const Preferences& p,const Limits& limits,co
     }
     const std::string codec=p.codec==CodecChoice::automatic?std::string("Automatic (")+(usesHevc(p)?"HEVC)":"H.264)"):codecName(p.codec);
     return {{"Preset",presets[static_cast<int>(currentPreset(p,limits))]},{"Resolution",std::to_string(widthFor(p.height))+" x "+std::to_string(p.height)},
-        {"Frame rate",std::to_string(p.fps)+" FPS"},{"Maximum bitrate",std::to_string(p.mbps)+" Mb/s"},{"Video codec",codec},{"Data center",region},
+        {"Frame rate",std::to_string(p.fps)+" FPS"},{"Maximum bitrate",std::to_string(p.mbps)+" Mb/s"},{"Video codec",codec},
+        {"Connection",p.engine==EngineChoice::webrtc?"WebRTC only":"Automatic"},{"Data center",region},
         {"Display sync",syncModeName(p.sync)},{"Stream statistics",p.stats?"Shown":"Hidden"},
         {"Stick dead zone",std::to_string(p.deadzone)+"%"},{"Vibration",p.vibration?"On":"Off"}};
 }
 std::string settingHelp(Setting setting,const Preferences& p,const Limits& limits) {
     switch(setting) {
     case Setting::preset:return std::string("Starting points for ")+consoleName(limits.device.console)+". Changing anything below makes it Custom.";
-    case Setting::resolution:return "4K uses experimental native NVST streaming (HEVC, SDR). Select 1440p or below for WebRTC. Your Xbox scales the picture to its HDMI output.";
+    case Setting::resolution:return "4K uses HEVC without HDR and has no WebRTC fallback. Your Xbox scales the picture to its HDMI output.";
     case Setting::frameRate:
         if(!subscriptionAllows(limits.plan,1280,720,120))return "Your plan does not include 120 FPS.";
         if(!limits.device.display120)return "You can request 120 FPS, but Xbox has not reported a 120 Hz mode. A 60 Hz output can show at most 60 frames per second.";
@@ -162,6 +172,11 @@ std::string settingHelp(Setting setting,const Preferences& p,const Limits& limit
         return "The most the stream may use: up to "+std::to_string(tenths/10)+"."+std::to_string(tenths%10)+" GB per hour. Lower it if the picture breaks up.";
     }
     case Setting::codec:return "H.264 stops at 1080p60 on Xbox. HEVC goes higher and looks better at the same bitrate.";
+    case Setting::engine:
+        if(p.engine==EngineChoice::webrtc)return "Always uses WebRTC, up to 1440p. Choose it if games start slowly or the picture is not right with Automatic.";
+        if(p.height>1440)return "4K works only over NVIDIA's native connection (NVST). Below 4K, WebRTC takes over if that cannot start.";
+        if(!nativeWorks(p))return "Uses WebRTC here, because NVIDIA's native connection (NVST) does not work at 120 FPS below 1440p.";
+        return "Tries NVIDIA's native connection (NVST) first. If it cannot start, the game starts over WebRTC instead.";
     case Setting::region:return "Nearer is usually better. X measures the delay to each data center.";
     case Setting::deadzone:return "Raise it if the camera drifts. Lower it for finer aim.";
     case Setting::vibration:return "Let games rumble your controller.";
@@ -184,6 +199,7 @@ Preferences loadPreferences(const char* path,const Limits& limits) {
         else if(!number)continue;
         else if(key=="height")p.height=n;else if(key=="fps")p.fps=n;else if(key=="mbps")p.mbps=n;
         else if(key=="codec"&&n>=0&&n<=2)p.codec=static_cast<CodecChoice>(n);
+        else if(key=="engine"&&n>=0&&n<=1)p.engine=static_cast<EngineChoice>(n);
         else if(key=="deadzone")p.deadzone=n;else if(key=="vibration")p.vibration=n!=0;else if(key=="stats")p.stats=n!=0;
         else if(key=="sync"&&n>=0&&n<=2)p.sync=static_cast<SyncMode>(n);
         else if(key=="tearing"&&n!=0)p.sync=SyncMode::vrr;
@@ -194,7 +210,7 @@ bool savePreferences(const char* path,const Preferences& p) noexcept try {
     const std::string temporary=std::string(path)+".tmp";
     {
         std::ofstream file(temporary,std::ios::trunc);
-        file<<"height="<<p.height<<"\nfps="<<p.fps<<"\nmbps="<<p.mbps<<"\ncodec="<<static_cast<int>(p.codec)<<"\nregion="<<p.region
+        file<<"height="<<p.height<<"\nfps="<<p.fps<<"\nmbps="<<p.mbps<<"\ncodec="<<static_cast<int>(p.codec)<<"\nengine="<<static_cast<int>(p.engine)<<"\nregion="<<p.region
             <<"\ndeadzone="<<p.deadzone<<"\nvibration="<<p.vibration<<"\nstats="<<p.stats<<"\nsync="<<static_cast<int>(p.sync)<<"\n";
         file.close();if(!file)return false;
     }

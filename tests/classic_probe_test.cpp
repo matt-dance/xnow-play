@@ -203,6 +203,42 @@ int main() {
         assert(result.allocated&&!result.ready&&result.released&&m.pollIndex==5);
         assert(m.calls.front().find("keyboardLayout=en-US_qwerty")!=std::string::npos);
     }
+    // Waiting for a rig does not use up the poll budget, setting one up does.
+    {
+        Mock m;m.polls.assign(12,R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"seat-secret-id","status":1,"queuePosition":3}})");
+        m.polls.push_back(readySeat);
+        assert(classic::run(environment(m),"https://alloc.example/","","jwt","device",fixtureGame(),classic::ProbeTarget{}).ready&&m.pollIndex==13);
+        m.pollIndex=0;m.polls.back()=R"({"requestStatus":{"statusCode":1},"session":{"sessionId":"seat-secret-id","status":1,"seatSetupInfo":{"seatSetupStep":3}}})";
+        const auto stuck=classic::run(environment(m),"https://alloc.example/","","jwt","device",fixtureGame(),classic::ProbeTarget{});
+        assert(!stuck.ready&&stuck.released&&m.pollIndex==17&&stuck.mayFallBack());
+    }
+    // A game being updated keeps its session and waits, however long that takes.
+    {
+        const char* updating=R"({"requestStatus":{"statusCode":41,"statusDescription":"APP_PATCHING_STATUS"},"session":{"sessionId":"seat-secret-id","status":1}})";
+        Mock m;m.created=updating;m.polls.assign(12,updating);m.polls.push_back(readySeat);
+        Stages stages;auto env=environment(m);env.stage=stage;env.progressContext=&stages;
+        assert(classic::run(env,"https://alloc.example/","","jwt","device",fixtureGame(),classic::ProbeTarget{}).ready&&m.pollIndex==13&&stages[0].updating);
+    }
+    // Too many starts: WebRTC would be refused as well.
+    {
+        Mock m;m.createStatus=429;m.created=R"({"requestStatus":{"statusCode":10,"statusDescription":"REQUEST_LIMIT_EXCEEDED_STATUS 4A8C2028"},"session":{"status":1}})";
+        const auto result=classic::run(environment(m),"https://alloc.example/","","jwt","device",fixtureGame(),classic::ProbeTarget{});
+        assert(result.rateLimited&&!result.allocated&&!result.mayFallBack()&&m.calls.size()==1);
+    }
+    // Ads in the queue end the attempt, and WebRTC would meet the same ones.
+    for(const char* ads:{R"("sessionAdsRequired":true)",R"("sessionProgress":{"isAdsRequired":1})",R"("sessionAds":[{"adId":"a"}])"}) {
+        Mock m;const std::string poll=std::string(R"({"session":{"sessionId":"seat-secret-id","status":1,"queuePosition":3,)")+ads+"}}";m.polls={poll.c_str()};
+        const auto result=classic::run(environment(m),"https://alloc.example/","","jwt","device",fixtureGame(),classic::ProbeTarget{});
+        assert(result.adsRequired&&!result.ready&&result.released&&!result.mayFallBack()&&m.pollIndex==1);
+    }
+    // A create without a clear answer may have allocated a seat, so WebRTC must not ask for another one.
+    for(long status:{0L,200L,408L,425L,429L,500L,503L,400L,404L}) {
+        Mock m;m.created="{}";m.createStatus=status;
+        auto env=environment(m);
+        if(!status)env.request=[](void*,const char*,const char*,const char*,const char*,const char*){return Response{0,nullptr,0,"timed out"};};
+        const auto result=classic::run(env,"https://alloc.example/","","jwt","device",fixtureGame(),classic::ProbeTarget{});
+        assert(!result.allocated&&result.uncertain==(status!=400&&status!=404)&&result.mayFallBack()!=result.uncertain);
+    }
     // Control-origin DELETE fails: retry on the allocation origin.
     {
         Mock m;m.polls={readySeat};m.firstDeleteStatus=503;

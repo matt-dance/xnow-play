@@ -15,6 +15,11 @@ struct Game { char id[96]{}, title[160]{}, store[48]{}, art[160]{}, hero[160]{};
 enum class CloudState { idle, loading, catalog, starting, queued, ready, failed };
 enum class CatalogSource { browse, library };
 enum class SessionCheck { unknown, running, over };
+// What a requestStatus says, for both engines. NVIDIA refuses starts that follow each other too quickly (live: HTTP 429,
+// code 10), and answers with a session that keeps waiting while it updates the game (code 41).
+bool rateLimited(const cJSON* requestStatus) noexcept;
+bool patching(const cJSON* requestStatus) noexcept;
+constexpr const char* rateLimitText="GeForce NOW limits how quickly games can be started. Wait a few minutes, then try again";
 enum class RecoveryResult { none, pending, conflict, failed };
 constexpr unsigned catalogPageSize=24;
 constexpr unsigned catalogMaxPages=128;
@@ -91,7 +96,7 @@ public:
     void tick(const char* jwt,const char* device,std::uint64_t now) noexcept;
     bool stop(const char* jwt,const char* device,Request transport=nullptr) noexcept;
     // Asks NVIDIA whether the current session still exists, without changing anything here.
-    SessionCheck checkSession(const char* jwt,const char* device) noexcept;
+    SessionCheck checkSession(const char* jwt,const char* device,Request transport=nullptr) noexcept;
     // The queued session's current ad, or an empty id when none is listed.
     const QueueAd& queueAd() const noexcept {return ad_;}
     // Reports an ad event for the current session. A refused report leaves the launch as it was

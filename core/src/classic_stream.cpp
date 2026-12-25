@@ -245,7 +245,7 @@ Outcome run(const Context& c,const std::string& describe,const Config& config) {
     const int videoSocket=unified?sockets.bundle:sockets.video;
     std::uint32_t videoPeer=0,bundlePeer=0;ipv4(videoPeerIp,videoPeer);ipv4(bundlePeerIp,bundlePeer);
     char localAddress[64]{};
-    if(!c.udp.route||!c.udp.route(c.udp.context,bundlePeerIp.c_str(),localAddress,sizeof(localAddress))||!*localAddress)STOP("no local IPv4 route to the media peer %s",bundlePeerIp.c_str());
+    if(!c.udp.route||!c.udp.route(c.udp.context,bundlePeerIp.c_str(),localAddress,sizeof(localAddress))||!*localAddress)STOP("no local IPv4 route to the media peer");
     const auto pingHeader=setup.header("x-nv-ping");
     const int pingVersion=pingHeader.empty()?describedPing:std::atoi(pingHeader.c_str());
     std::optional<std::string> pingPayload;if(const auto p=setup.header("x-nv-ping-payload");!p.empty())pingPayload=p;
@@ -954,8 +954,10 @@ Outcome run(const Context& c,const std::string& describe,const Config& config) {
         if(quit){stopReason="user quit";out.userQuit=true;break;}
         if(out.serverEnded) {
             // An idle warning shortly before means the seat timed out for inactivity.
-            if(idleWarnedAt&&t-idleWarnedAt<=(std::uint64_t(idleSeconds)+120)*1000000)
+            if(idleWarnedAt&&t-idleWarnedAt<=(std::uint64_t(idleSeconds)+120)*1000000) {
+                out.timeRanOut=true;
                 std::snprintf(endReason,sizeof(endReason),"the cloud ended the session after the idle timeout (no input)");
+            }
             else if(terminationCode)std::snprintf(endReason,sizeof(endReason),"the cloud ended the session (code 0x%08x)",terminationCode);
             else std::snprintf(endReason,sizeof(endReason),"the cloud ended the session");
             stopReason=endReason;break;
