@@ -758,10 +758,11 @@ Outcome run(const Context& c,const std::string& describe,const Config& config) {
         // the last pass already counts for these frames (0 = no hold while not eligible).
         assembler.setNackHold(nackEligible()?ctl::nackHoldUs:0);
         feedSink(t);
-        // Video socket: drain what is queued.
+        // Video socket: drain what is queued. While playing, cap the idle wait at 1 ms (woken
+        // immediately on controller input) so bundle audio, NACK and control stay razor-sharp.
         for(int burst=0;burst<512;++burst) {
             std::uint32_t ip=0;std::uint16_t port=0;
-            const long n=c.udp.receive(c.udp.context,videoSocket,datagram.data(),datagram.size(),ip,port,burst?0:2);
+            const long n=c.udp.receive(c.udp.context,videoSocket,datagram.data(),datagram.size(),ip,port,burst?0:(playing?1:2));
             if(n<0)return false;
             if(!n)break;
             ++out.datagrams;if(!playing)++prePlay;

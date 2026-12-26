@@ -180,7 +180,7 @@ bool WebSocketClient::connect() {
                 break;
             }
         } else if (res == CURLE_AGAIN) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
         } else {
             last_error_ = "Recv error: " + std::string(curl_easy_strerror(res));
             break;
@@ -259,7 +259,7 @@ bool WebSocketClient::send_handshake(const uint8_t* data, size_t length) {
         size_t sent = 0;
         CURLcode res = curl_easy_send(curl_, data + total_sent, length - total_sent, &sent);
         if (res == CURLE_AGAIN) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
         if (res != CURLE_OK) {
@@ -448,7 +448,7 @@ void WebSocketClient::poll() {
         size_t rcvd = 0;
         CURLcode res = curl_easy_recv(curl_, temp, sizeof(temp), &rcvd);
         if (res == CURLE_OK && rcvd > 0) {
-            if (rx_buffer_.size() > max_incoming_ + 14 - rcvd) {
+            if (rcvd > max_incoming_ + 14 || rx_buffer_.size() > max_incoming_ + 14 - rcvd) {
                 last_error_ = "Incoming WebSocket buffer is too large";
                 close_transport();
                 return;

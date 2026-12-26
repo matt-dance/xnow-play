@@ -36,9 +36,12 @@ bool sendUdp(void*,int fd,const std::uint8_t* data,std::size_t n,std::uint32_t i
     return port&&publicCloudIpv4(reinterpret_cast<const unsigned char*>(&to.sin.sin_addr))&&
         n<=65535&&udp_socket_sendto(&s,&to,data,static_cast<int>(n))==static_cast<int>(n);
 }
-long receiveUdp(void*,int fd,std::uint8_t* data,std::size_t n,std::uint32_t& ip,std::uint16_t& port,unsigned timeout) {
+long receiveUdp(void* p,int fd,std::uint8_t* data,std::size_t n,std::uint32_t& ip,std::uint16_t& port,unsigned timeout) {
     UdpSocket s{fd,{}};s.bind_addr.family=AF_INET;
-    const int ready=udp_socket_wait(&s,static_cast<int>(timeout));
+    auto* transport=static_cast<NativeTransport*>(p);
+    void* wake=timeout&&transport?transport->wakeHandle():nullptr;
+    const int ready=udp_socket_wait_wake(&s,static_cast<int>(timeout),wake);
+    if(ready==2){if(transport)transport->consumeWake();return 0;}
     if(ready<=0)return ready;
     Address from{};
     const int bytes=udp_socket_recvfrom(&s,&from,data,static_cast<int>(n));
@@ -52,7 +55,7 @@ void NativeTransport::attach(classic::Environment& env) {
     env_=&env;
     env.level=4;env.streamMs=0;
     env.clock=[](void*)->std::uint64_t{return opennow_clock_us();};
-    env.udp={nullptr,bindUdp,localPort,route,sendUdp,receiveUdp,closeUdp};
+    env.udp={this,bindUdp,localPort,route,sendUdp,receiveUdp,closeUdp};
     env.rtsp.context=this;
     env.rtsp.open=[](void* p,const char* url,const char* session,char*,std::size_t) {
         auto& t=self(p);

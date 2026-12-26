@@ -8,12 +8,14 @@ class PlayoutQueue
 {
   public:
     static constexpr unsigned capacity = 5760, grain = 256;
+    static constexpr unsigned recoverFrames = 48000 * 15; // 15 s of clean playout lowers jitter target back down
     bool open(unsigned channels) noexcept
     {
         outputChannels_ = channels == 8 ? 8 : 2;
         read_ = used_ = peak_ = dropped_ = underruns_ = 0;
         target_ = 480; // 10 ms initial jitter target; adaptive bump raises to 20/30/40 ms on underrun
         packetFrames_ = 0;
+        cleanFrames_ = 0;
         primed_ = false;
         levelSum_.fill(0.0);
         levelFrames_ = 0;
@@ -21,7 +23,7 @@ class PlayoutQueue
     }
     void clear() noexcept
     {
-        read_ = used_ = packetFrames_ = 0;
+        read_ = used_ = packetFrames_ = cleanFrames_ = 0;
         primed_ = false;
     }
     void push(const std::int16_t *pcm, unsigned frames, unsigned channels) noexcept
@@ -67,8 +69,18 @@ class PlayoutQueue
         if (count < grain)
         {
             primed_ = false;
+            cleanFrames_ = 0;
             ++underruns_;
             target_ = std::min(1920u, target_ + 480);
+        }
+        else if (target_ > 480)
+        {
+            cleanFrames_ += grain;
+            if (cleanFrames_ >= recoverFrames)
+            {
+                target_ = std::max(480u, target_ - 480);
+                cleanFrames_ = 0;
+            }
         }
     }
     // Mean square of each output channel (the AudioOut port's order) since the last call, then
@@ -106,7 +118,7 @@ class PlayoutQueue
   private:
     std::array<std::int16_t, capacity * 8> pcm_{};
     unsigned outputChannels_ = 2, read_ = 0, used_ = 0, peak_ = 0, dropped_ = 0, underruns_ = 0,
-             target_ = 480, packetFrames_ = 0;
+             target_ = 480, packetFrames_ = 0, cleanFrames_ = 0;
     bool primed_ = false;
     std::array<double, 8> levelSum_{};
     unsigned long long levelFrames_ = 0;

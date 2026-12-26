@@ -48,9 +48,9 @@ VideoDecoder::~VideoDecoder() {
 bool VideoDecoder::open(const opennow::StreamSettings& settings) {
     close();av_log_set_callback(log);
     const auto* decoder=avcodec_find_decoder(settings.codec()==opennow::VideoCodec::hevc?AV_CODEC_ID_HEVC:AV_CODEC_ID_H264);
-    codec_=decoder?avcodec_alloc_context3(decoder):nullptr;packet_=av_packet_alloc();
+    codec_=decoder?avcodec_alloc_context3(decoder):nullptr;packet_=av_packet_alloc();scratch_=av_frame_alloc();
     AVBufferRef* hardware=av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
-    if(!codec_||!packet_||!hardware){note("not available",0);av_buffer_unref(&hardware);close();return false;}
+    if(!codec_||!packet_||!scratch_||!hardware){note("not available",0);av_buffer_unref(&hardware);close();return false;}
     auto* d3d=static_cast<AVD3D11VADeviceContext*>(reinterpret_cast<AVHWDeviceContext*>(hardware->data)->hwctx);
     d3d->device=device_.get();d3d->device->AddRef(); // FFmpeg releases it
     int error=av_hwdevice_ctx_init(hardware);
@@ -61,19 +61,22 @@ bool VideoDecoder::open(const opennow::StreamSettings& settings) {
     return true;
 }
 opennow::DecodeResult VideoDecoder::decode(const std::uint8_t* data,std::size_t size) {
+    if(!codec_||!packet_||!scratch_)return {false,0,0,0,AVERROR(EINVAL)};
     packet_->data=const_cast<std::uint8_t*>(data);packet_->size=static_cast<int>(size);
     int error=avcodec_send_packet(codec_,packet_);
     packet_->data=nullptr;packet_->size=0;
     if(error<0)return {false,0,0,0,error};
     opennow::DecodeResult result{true,0,0,0,0};
     for(;;) {
-        AVFrame* frame=av_frame_alloc();if(!frame)return {false,0,0,0,AVERROR(ENOMEM)};
-        error=avcodec_receive_frame(codec_,frame);
-        if(error==AVERROR(EAGAIN)||error==AVERROR_EOF){av_frame_free(&frame);return result;}
-        if(error<0||frame->format!=AV_PIX_FMT_D3D11||frame->decode_error_flags||(frame->flags&AV_FRAME_FLAG_CORRUPT)) {
-            const int reason=error<0?error:frame->decode_error_flags?frame->decode_error_flags:-1;
-            av_frame_free(&frame);return {false,0,0,0,reason};
+        error=avcodec_receive_frame(codec_,scratch_);
+        if(error==AVERROR(EAGAIN)||error==AVERROR_EOF)return result;
+        if(error<0||scratch_->format!=AV_PIX_FMT_D3D11||scratch_->decode_error_flags||(scratch_->flags&AV_FRAME_FLAG_CORRUPT)) {
+            const int reason=error<0?error:scratch_->decode_error_flags?scratch_->decode_error_flags:-1;
+            av_frame_unref(scratch_);return {false,0,0,0,reason};
         }
+        AVFrame* frame=av_frame_alloc();
+        if(!frame){av_frame_unref(scratch_);return {false,0,0,0,AVERROR(ENOMEM)};}
+        av_frame_move_ref(frame,scratch_);
         ++result.pictures;result.width=frame->width;result.height=frame->height;publish(frame);
     }
 }
@@ -94,4 +97,4 @@ bool VideoDecoder::waitForFrame(unsigned timeoutMs) const noexcept {
     if(!readyEvent_)return false;
     return WaitForSingleObjectEx(readyEvent_,timeoutMs,FALSE)==WAIT_OBJECT_0;
 }
-void VideoDecoder::close() {publish(nullptr);avcodec_free_context(&codec_);av_packet_free(&packet_);}
+void VideoDecoder::close() {publish(nullptr);av_frame_free(&scratch_);avcodec_free_context(&codec_);av_packet_free(&packet_);}

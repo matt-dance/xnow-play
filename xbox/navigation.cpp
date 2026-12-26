@@ -7,7 +7,7 @@
 #include <string_view>
 using namespace opennow;
 namespace {
-constexpr std::uint64_t firstRepeatUs=350000,repeatUs=110000,endHoldUs=1500000;
+constexpr std::uint64_t firstRepeatUs=260000,repeatUs=85000,endHoldUs=1500000;
 constexpr std::size_t searchLimit=48;
 unsigned step(unsigned at,int direction,unsigned count) noexcept {return (at+count+static_cast<unsigned>(direction>0)-static_cast<unsigned>(direction<0))%count;}
 }

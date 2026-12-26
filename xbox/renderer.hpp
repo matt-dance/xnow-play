@@ -37,11 +37,17 @@ private:
     void bindTargets();
     void clearSrvCache() noexcept;
     void updateArt(const opennow::Snapshot&,const UiState&);
+    struct ConstantsKey {
+        int width=0,height=0,colorspace=0,colorRange=0;
+        UINT surfaceWidth=0,surfaceHeight=0;DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
+        bool operator==(const ConstantsKey&) const=default;
+    };
     winrt::com_ptr<ID3D11Device> device_;winrt::com_ptr<ID3D11DeviceContext> context_;
     winrt::com_ptr<IDXGISwapChain1> swapChain_;winrt::com_ptr<ID3D11RenderTargetView> target_;
     HANDLE frameWaitable_=nullptr;bool tearingSupported_=false;
     winrt::com_ptr<ID3D11VertexShader> vertex_;winrt::com_ptr<ID3D11PixelShader> pixel_;
     winrt::com_ptr<ID3D11Buffer> constants_;winrt::com_ptr<ID3D11SamplerState> sampler_;
+    ConstantsKey constantsKey_{};
     ID3D11Texture2D* srvTexture_=nullptr;
     std::vector<std::pair<winrt::com_ptr<ID3D11ShaderResourceView>,winrt::com_ptr<ID3D11ShaderResourceView>>> srvCache_;
     winrt::com_ptr<ID2D1Factory1> d2dFactory_;
@@ -50,5 +56,5 @@ private:
     std::unique_ptr<Interface> interface_;
     Covers covers_;std::vector<std::string> requested_;
     float width_=1920,height_=1080;
-    AVFrame* current_=nullptr;bool viewFailed_=false;
+    AVFrame* current_=nullptr;bool viewFailed_=false,wasStreaming_=false;
 };

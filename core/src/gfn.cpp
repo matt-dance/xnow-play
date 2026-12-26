@@ -51,6 +51,14 @@ std::uint64_t wallTime() noexcept {
     const auto now = std::time(nullptr);
     return now > 0 ? static_cast<std::uint64_t>(now) : 0;
 }
+struct SecretBuffer {
+    char* data = nullptr;
+    std::size_t size = 0;
+    explicit SecretBuffer(std::size_t n) noexcept : data(new (std::nothrow) char[n]()), size(data ? n : 0) {}
+    ~SecretBuffer() { if (data) { secureErase(data, size); delete[] data; } }
+    SecretBuffer(const SecretBuffer&) = delete;
+    SecretBuffer& operator=(const SecretBuffer&) = delete;
+};
 std::optional<std::uint64_t> jwtExpiry(const char* token) noexcept {
     const char* payload = std::strchr(token,'.');
     if (!payload) return std::nullopt;
@@ -58,19 +66,20 @@ std::optional<std::uint64_t> jwtExpiry(const char* token) noexcept {
     if (!end || std::strchr(end+1,'.')) return std::nullopt;
     const auto length = static_cast<std::size_t>(end-payload);
     if (length % 4 == 1 || length >= 16384) return std::nullopt;
-    char decoded[16384]{};
+    SecretBuffer decoded(16384);
+    if (!decoded.data) return std::nullopt;
     unsigned bits = 0, count = 0;
     std::size_t size = 0;
     constexpr const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     for (auto* p = payload; p != end; ++p) {
         const char* digit = *p ? std::strchr(alphabet,*p) : nullptr;
-        if (!digit) { secureErase(decoded,sizeof(decoded)); return std::nullopt; }
+        if (!digit) return std::nullopt;
         bits = (bits << 6) | static_cast<unsigned>(digit-alphabet);
         count += 6;
-        if (count >= 8) { count -= 8; decoded[size++] = static_cast<char>(bits >> count); }
+        if (count >= 8) { count -= 8; decoded.data[size++] = static_cast<char>(bits >> count); }
     }
-    if (count && (bits & ((1U << count)-1))) { secureErase(decoded,sizeof(decoded)); return std::nullopt; }
-    Response response{200,decoded,size,nullptr};
+    if (count && (bits & ((1U << count)-1))) return std::nullopt;
+    Response response{200,decoded.data,size,nullptr};
     Json json(response);
     const auto* expiry = cJSON_GetObjectItemCaseSensitive(json.value,"exp");
     const double value = cJSON_IsNumber(expiry) ? expiry->valuedouble : -1;
@@ -79,7 +88,6 @@ std::optional<std::uint64_t> jwtExpiry(const char* token) noexcept {
         const auto integer = static_cast<std::uint64_t>(value);
         if (value == static_cast<double>(integer)) result = integer;
     }
-    secureErase(decoded,sizeof(decoded));
     return result;
 }
 }
@@ -381,19 +389,20 @@ bool Login::verify(std::uint64_t now, bool refreshing) noexcept {
 
 void Login::refresh(std::uint64_t now) noexcept {
     if ((!*session_.clientToken || !*session_.subject) && !*session_.refreshToken) { verify(now); refreshAt_ = now + 300; return; }
-    char encoded[16384*3], subject[sizeof(session_.subject)*3], body[16384*3+4096];
+    SecretBuffer encoded(16384*3), subject(sizeof(session_.subject)*3), body(16384*3+4096);
+    if (!encoded.data || !subject.data || !body.data) { nextPoll_ = refreshAt_ = now + 30; return; }
     unsigned attempted = 0;
     bool allRejected = true, answered = false;
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
         const bool client = attempt == 0;
         if (client ? !*session_.clientToken || !*session_.subject : !*session_.refreshToken) continue;
-        encodeForm(client ? session_.clientToken : session_.refreshToken,encoded,sizeof(encoded));
-        encodeForm(session_.subject,subject,sizeof(subject));
-        if (client) std::snprintf(body,sizeof(body),
-            "grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Aclient_token&client_token=%s&client_id=%s&sub=%s",encoded,clientId,subject);
-        else std::snprintf(body,sizeof(body),"grant_type=refresh_token&refresh_token=%s&client_id=%s",encoded,clientId);
-        const auto r = request_(context_,"POST","https://login.nvidia.com/token",body,nullptr,nullptr);
-        secureErase(encoded,sizeof(encoded)); secureErase(subject,sizeof(subject)); secureErase(body,sizeof(body));
+        encodeForm(client ? session_.clientToken : session_.refreshToken,encoded.data,encoded.size);
+        encodeForm(session_.subject,subject.data,subject.size);
+        if (client) std::snprintf(body.data,body.size,
+            "grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Aclient_token&client_token=%s&client_id=%s&sub=%s",encoded.data,clientId,subject.data);
+        else std::snprintf(body.data,body.size,"grant_type=refresh_token&refresh_token=%s&client_id=%s",encoded.data,clientId);
+        const auto r = request_(context_,"POST","https://login.nvidia.com/token",body.data,nullptr,nullptr);
+        secureErase(encoded.data,encoded.size); secureErase(subject.data,subject.size); secureErase(body.data,body.size);
         ++attempted; answered = answered || !r.error;
         if (!r.error && r.status == 200 && acceptTokens(r,true,now)) {
             verify(now,true); return;

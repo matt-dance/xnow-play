@@ -7,15 +7,33 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <new>
 namespace opennow {
+namespace {
+bool initCurlGlobal() noexcept {
+    static std::once_flag once;
+    static bool ok = false;
+    std::call_once(once, [] { ok = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK; });
+    return ok;
+}
+struct SecretBuffer {
+    char* data = nullptr;
+    std::size_t size = 0;
+    explicit SecretBuffer(std::size_t n) noexcept : data(new (std::nothrow) char[n]()), size(data ? n : 0) {}
+    ~SecretBuffer() { if (data) { secureErase(data, size); delete[] data; } }
+    SecretBuffer(const SecretBuffer&) = delete;
+    SecretBuffer& operator=(const SecretBuffer&) = delete;
+};
+}
 Http::Http() noexcept {
-    if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK)
+    if (initCurlGlobal())
         buffer_ = static_cast<char*>(std::calloc(limit+1,1));
 }
 Http::~Http() {
     if (easy_) curl_easy_cleanup(easy_);
     if (buffer_) { secureErase(buffer_,limit+1); std::free(buffer_); }
-    curl_global_cleanup();
 }
 std::size_t Http::write(char* bytes,std::size_t size,std::size_t count,void* ptr) noexcept {
     auto& self = *static_cast<Http*>(ptr);
@@ -72,8 +90,11 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     append(artwork?"Accept: image/jpeg, image/png, image/*":native?"Accept: */*":"Accept: application/json, text/plain, */*");
     const bool nettest=cloudmatch&&std::strncmp(path,"/v2/nettestsession",18)==0;
     if(!artwork)append(cloudmatch&&!nettest?"Content-Type: text/plain":cloud?"Content-Type: application/json":"Content-Type: application/x-www-form-urlencoded; charset=UTF-8");
-    char authorization[16512]{};
-    if (bearer) { std::snprintf(authorization,sizeof(authorization),"Authorization: %s %s",cloud ? "GFNJWT" : "Bearer",bearer); append(authorization); }
+    SecretBuffer authorization(bearer ? std::strlen(bearer) + 64 : 1);
+    if (bearer) {
+        if (!authorization.data) headersOk = false;
+        else { std::snprintf(authorization.data,authorization.size,"Authorization: %s %s",cloud ? "GFNJWT" : "Bearer",bearer); append(authorization.data); }
+    }
     constexpr const char* nativeAgent="GFN-PC/30.0 (Windows NT 10.0) BifrostClientSDK/4.9 (38495286)";
     constexpr const char* browserAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
     if (cloud&&!artwork) {
@@ -134,7 +155,7 @@ Response Http::request(void* ptr,const char* method,const char* url,const char* 
     curl_easy_reset(easy); // it still points at the headers
     // curl duplicates header strings; clear the bearer before freeing its list.
     for (auto* h=headers; h; h=h->next) if (h->data) secureErase(h->data,std::strlen(h->data));
-    curl_slist_free_all(headers); secureErase(authorization,sizeof(authorization));
+    curl_slist_free_all(headers);
     return {status,self.buffer_,self.size_,result == CURLE_OK ? nullptr : curl_easy_strerror(result),roundTripMs};
 }
 Response Http::requestNative(void* ptr,const char* method,const char* url,const char* body,const char* bearer,const char* device) noexcept {

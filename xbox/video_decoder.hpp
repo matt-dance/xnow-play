@@ -26,7 +26,7 @@ public:
 private:
     void publish(AVFrame*) noexcept;
     winrt::com_ptr<ID3D11Device> device_;
-    AVCodecContext* codec_=nullptr;AVPacket* packet_=nullptr;
+    AVCodecContext* codec_=nullptr;AVPacket* packet_=nullptr;AVFrame* scratch_=nullptr;
     HANDLE readyEvent_=nullptr;
     std::mutex lock_;AVFrame* latest_=nullptr;std::uint64_t latestAtUs_=0;
     std::atomic_bool hasFrame_{false};

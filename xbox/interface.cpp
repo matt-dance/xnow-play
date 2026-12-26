@@ -16,14 +16,14 @@ constexpr float W=Interface::width,H=Interface::height;
 constexpr float left=96,right=1824,top=54,bottom=1026;
 constexpr Box tray{left,120,right-left,826};
 constexpr float contentX=128,contentW=1664,gridY=144,resultsY=164,gap=20;
-constexpr float tileRadius=6,panelRadius=12;
+constexpr float tileRadius=8,panelRadius=14;
 // NVIDIA's covers are 628x888. A tile is one whole cover with its name and store below.
 constexpr float tileW=(contentW-(consoleGrid::columns-1)*gap)/consoleGrid::columns,coverH=tileW*888/628,captionH=66,tileH=coverH+captionH,rowPitch=tileH+16;
 constexpr float messageX=160;
-constexpr std::uint64_t artFadeUs=160000,openUs=180000,backdropUs=300000,skeletonDelayUs=150000;
-constexpr Color shell{.055f,.059f,.075f},ink{.98f,.98f,.98f},muted{.78f,.79f,.8f},accent{.46f,.9f,.31f},ownedText{.64f,.93f,.65f},
-    warn{1,.82f,.4f},danger{.74f,.16f,.18f},surface{.17f,.18f,.19f},panel{.115f,.12f,.13f},black{0,0,0};
-// Ease out, never past the end.
+constexpr std::uint64_t artFadeUs=160000,openUs=190000,tabUs=135000,screenUs=170000,backdropUs=300000,skeletonDelayUs=150000;
+constexpr Color shell{.047f,.055f,.078f},ink{.98f,.985f,.99f},muted{.74f,.76f,.80f},accent{.46f,.9f,.31f},ownedText{.62f,.93f,.64f},
+    warn{1,.80f,.34f},danger{.82f,.22f,.24f},surface{.15f,.165f,.20f},panel{.098f,.108f,.135f},card{.11f,.122f,.155f},black{0,0,0};
+// Cubic ease-out, never past the end.
 float eased(std::uint64_t now,std::uint64_t since,std::uint64_t length) {
     if(now>=since+length||now<since)return 1;
     const float t=1-static_cast<float>(now-since)/length;return 1-t*t*t;
@@ -31,6 +31,23 @@ float eased(std::uint64_t now,std::uint64_t since,std::uint64_t length) {
 D2D1_COLOR_F d2d(Color c) {return {c.r,c.g,c.b,c.a};}
 D2D1_RECT_F rect(Box b) {return {b.x,b.y,b.x+b.w,b.y+b.h};}
 D2D1_ROUNDED_RECT rounded(Box b,float radius) {return {rect(b),radius,radius};}
+// Applies local transform before base transform in Direct2D's row-vector convention.
+D2D1_MATRIX_3X2_F combine(const D2D1_MATRIX_3X2_F& local,const D2D1_MATRIX_3X2_F& base) noexcept {
+    return {{{
+        local.m11*base.m11+local.m12*base.m21,
+        local.m11*base.m12+local.m12*base.m22,
+        local.m21*base.m11+local.m22*base.m21,
+        local.m21*base.m12+local.m22*base.m22,
+        local.dx*base.m11+local.dy*base.m21+base.dx,
+        local.dx*base.m12+local.dy*base.m22+base.dy
+    }}};
+}
+Color latencyColor(int ms) noexcept {
+    if(ms<=0)return muted;
+    if(ms<35)return accent;
+    if(ms<75)return warn;
+    return danger;
+}
 std::wstring wide(std::string_view s) {
     const int bytes=static_cast<int>(s.size());std::wstring out(static_cast<std::size_t>(std::max(0,MultiByteToWideChar(CP_UTF8,0,s.data(),bytes,nullptr,0))),L'\0');
     MultiByteToWideChar(CP_UTF8,0,s.data(),bytes,out.data(),static_cast<int>(out.size()));return out;
@@ -39,7 +56,7 @@ std::string utf8(const wchar_t* s) {
     const int n=WideCharToMultiByte(CP_UTF8,0,s,-1,nullptr,0,nullptr,nullptr);if(n<=1)return {};
     std::string out(static_cast<std::size_t>(n),'\0');WideCharToMultiByte(CP_UTF8,0,s,-1,out.data(),n,nullptr,nullptr);out.pop_back();return out;
 }
-std::string clockText() {
+std::string queryClockText() {
     wchar_t time[32]{};return GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT,TIME_NOSECONDS,nullptr,nullptr,time,static_cast<int>(std::size(time)))?utf8(time):"";
 }
 std::string number(int n) {return std::to_string(n);}
@@ -49,6 +66,7 @@ Box place(unsigned index,bool featured,float y) {
 }
 // The picture inside a tile. The wide tile shows NVIDIA's 16:9 artwork.
 Box artBox(Box tile) {return {tile.x,tile.y,tile.w,tile.w>tileW+1?tile.w*9/16:coverH};}
+Box inflate(Box b,float dx,float dy) noexcept {return {b.x-dx,b.y-dy,b.w+2*dx,b.h+2*dy};}
 bool featuredGrid(const Snapshot& v,const UiState& ui) {return v.page==0&&(ui.tab==ConsoleTab::myGames||ui.tab==ConsoleTab::allGames);}
 bool searching(const UiState& ui) {return ui.tab==ConsoleTab::search&&!ui.searchOnResults;}
 // The data center games will use, when its delay is known.
@@ -100,6 +118,10 @@ void Interface::fill(Box b,float radius,Color c) {
 }
 void Interface::stroke(Box b,float radius,float thickness,Color c) {
     const auto color=d2d(c);brush_->SetColor(&color);const auto r=rounded(b,radius);d2d_->DrawRoundedRectangle(&r,brush_.get(),thickness,nullptr);
+}
+void Interface::shadow(Box b,float radius,float spread,float alpha) {
+    fill({b.x-spread*.4f,b.y+spread*.55f,b.w+spread*.8f,b.h+spread*.4f},radius+spread*.35f,black.with(alpha*.45f));
+    fill({b.x-spread*.15f,b.y+spread*.25f,b.w+spread*.3f,b.h+spread*.15f},radius+spread*.15f,black.with(alpha*.55f));
 }
 void Interface::gradient(Box b,float radius,Color from,Color to,float start) {
     auto& brush=gradients_[{from.r,from.g,from.b,from.a,to.r,to.g,to.b,to.a,start}];
@@ -168,10 +190,13 @@ void Interface::tabIcon(ConsoleTab tab,float x,float y,Color c) {
     }
 }
 void Interface::focusRing(Box b,float radius) {
-    // A dark gap keeps the green outline visible even against bright artwork.
+    // Soft outer glow + dark contrast separator + crisp breathing accent ring.
+    const float pulse=.92f+.08f*std::sin(static_cast<float>(now_%2400000)/2400000*6.2831853f);
     const Box ring{b.x-5,b.y-5,b.w+10,b.h+10};
-    stroke(ring,radius+5,10,black.with(.85f));
-    stroke(ring,radius+5,5,accent);
+    stroke(inflate(ring,4,4),radius+9,7,accent.with(.12f*pulse));
+    stroke(inflate(ring,1.5f,1.5f),radius+6.5f,5,accent.with(.24f*pulse));
+    stroke(ring,radius+5,9,black.with(.82f));
+    stroke(ring,radius+5,4.2f,accent.with(pulse));
 }
 void Interface::text(std::string_view value,Box b,const Font& f,Color c,Align align) {
     if(value.empty())return;
@@ -180,9 +205,19 @@ void Interface::text(std::string_view value,Box b,const Font& f,Color c,Align al
     d2d_->DrawText(s.c_str(),static_cast<UINT32>(s.size()),f.get(),&r,brush_.get(),D2D1_DRAW_TEXT_OPTIONS_CLIP,DWRITE_MEASURING_MODE_NATURAL);
 }
 float Interface::measure(std::string_view value,const Font& f) {
+    if(value.empty())return 0;
+    const std::pair<const IDWriteTextFormat*,std::string> key{f.get(),std::string(value)};
+    if(const auto it=measureCache_.find(key);it!=measureCache_.end())return it->second;
     const auto s=wide(value);com_ptr<IDWriteTextLayout> layout;DWRITE_TEXT_METRICS m{};
     if(FAILED(write_->CreateTextLayout(s.c_str(),static_cast<UINT32>(s.size()),f.get(),4000,200,layout.put()))||FAILED(layout->GetMetrics(&m)))return 0;
-    return std::ceil(m.widthIncludingTrailingWhitespace);
+    const float w=std::ceil(m.widthIncludingTrailingWhitespace);
+    if(measureCache_.size()>=256)measureCache_.clear();
+    measureCache_.emplace(std::move(key),w);
+    return w;
+}
+const std::string& Interface::clockNow() {
+    if(!clockAt_||now_>=clockAt_+1000000||now_<clockAt_){clockCache_=queryClockText();clockAt_=now_?now_:1;}
+    return clockCache_;
 }
 float Interface::glyph(Glyph g,float x,float y,bool draw) {
     const bool letter=g<=Glyph::y,wideShape=g>=Glyph::lb&&g<=Glyph::rt;const float w=wideShape?50.f:34.f;
@@ -217,43 +252,97 @@ float Interface::hints(const std::vector<Hint>& list,float x,float y,Align align
 }
 void Interface::button(Box b,std::string_view label,bool focus,bool dangerous) {
     fill(b,tileRadius,focus?(dangerous?danger:surface):ink.with(.08f));
-    if(focus)focusRing(b,tileRadius);
+    if(!focus)stroke(b,tileRadius,1.5f,ink.with(.12f));
+    else focusRing(b,tileRadius);
     text(label,{b.x+20,b.y,b.w-40,b.h-2},item_,ink,Align::center);
 }
 Box Interface::follow(Box to) {
-    if(!placed_){placed_=true;focus_=to;return to;}
-    const auto move=[this](float& at,float target){at+=(target-at)*ease_;if(std::abs(target-at)<.4f)at=target;};
-    move(focus_.x,to.x);move(focus_.y,to.y);move(focus_.w,to.w);move(focus_.h,to.h);return focus_;
+    if(!placed_){placed_=true;focus_=to;focusMoving_=false;return to;}
+    bool moving=false;
+    const auto move=[this,&moving](float& at,float target){
+        at+=(target-at)*ease_;
+        if(std::abs(target-at)<.4f)at=target;else moving=true;
+    };
+    move(focus_.x,to.x);move(focus_.y,to.y);move(focus_.w,to.w);move(focus_.h,to.h);
+    focusMoving_=moving;
+    return focus_;
 }
-void Interface::open(Box area) {
-    const float t=eased(now_,openedAt_,openUs);opening_=t<1;
+void Interface::open(Box area,bool slideLeft) {
+    const float t=eased(now_,openedAt_,openUs);opening_=t<1;openingTransform_=false;
     if(!opening_)return;
-    D2D1_LAYER_PARAMETERS1 layer{};layer.contentBounds=rect({area.x-20,area.y-20,area.w+40,area.h+40});layer.maskAntialiasMode=D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+    d2d_->GetTransform(&openTransform_);
+    openingTransform_=true;
+    D2D1_MATRIX_3X2_F local{{{1,0,0,1,0,0}}};
+    if(slideLeft) {
+        local.dx=-(1-t)*76.f;
+    } else {
+        const float s=.95f+.05f*t,cx=area.x+area.w*.5f,cy=area.y+area.h*.5f;
+        local=D2D1_MATRIX_3X2_F{{{s,0,0,s,cx*(1-s),cy*(1-s)+(1-t)*18.f}}};
+    }
+    const auto next=combine(local,openTransform_);
+    d2d_->SetTransform(&next);
+    D2D1_LAYER_PARAMETERS1 layer{};layer.contentBounds=rect({area.x-100,area.y-100,area.w+200,area.h+200});
+    layer.maskAntialiasMode=D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
     layer.maskTransform=D2D1_MATRIX_3X2_F{{{1,0,0,1,0,0}}};layer.opacity=t;d2d_->PushLayer(&layer,nullptr);
 }
-void Interface::close() {if(opening_){d2d_->PopLayer();opening_=false;}}
+void Interface::close() {
+    if(opening_){d2d_->PopLayer();opening_=false;}
+    if(openingTransform_){d2d_->SetTransform(&openTransform_);openingTransform_=false;}
+}
+void Interface::beginTransition(std::uint64_t since,std::uint64_t duration,float liftY) {
+    const float t=eased(now_,since,duration);transitioning_=t<1;
+    if(!transitioning_)return;
+    d2d_->GetTransform(&transitionTransform_);
+    const D2D1_MATRIX_3X2_F local{{{1,0,0,1,0,(1-t)*liftY}}};
+    const auto next=combine(local,transitionTransform_);
+    d2d_->SetTransform(&next);
+    D2D1_LAYER_PARAMETERS1 layer{};layer.contentBounds=rect({0,0,W,H});
+    layer.maskAntialiasMode=D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+    layer.maskTransform=D2D1_MATRIX_3X2_F{{{1,0,0,1,0,0}}};layer.opacity=.35f+.65f*t;
+    d2d_->PushLayer(&layer,nullptr);
+}
+void Interface::endTransition() {
+    if(!transitioning_)return;
+    d2d_->PopLayer();
+    d2d_->SetTransform(&transitionTransform_);
+    transitioning_=false;
+}
 void Interface::dim(float alpha) {fill({0,0,W,H},0,black.with(alpha*eased(now_,openedAt_,openUs)));}
 void Interface::qr(const std::string& value,float x,float y,float size) {
-    std::vector<std::uint8_t> code(qrcodegen_BUFFER_LEN_MAX),scratch(qrcodegen_BUFFER_LEN_MAX);
-    if(value.empty()||!qrcodegen_encodeText(value.c_str(),scratch.data(),code.data(),qrcodegen_Ecc_MEDIUM,1,40,qrcodegen_Mask_AUTO,true))return;
-    const int n=qrcodegen_getSize(code.data());const float cell=std::floor(size/(n+8)),edge=cell*(n+8);x+=(size-edge)/2;
+    if(value.empty())return;
+    if(value!=qrText_) {
+        std::vector<std::uint8_t> code(qrcodegen_BUFFER_LEN_MAX),scratch(qrcodegen_BUFFER_LEN_MAX);
+        if(!qrcodegen_encodeText(value.c_str(),scratch.data(),code.data(),qrcodegen_Ecc_MEDIUM,1,40,qrcodegen_Mask_AUTO,true)) {
+            qrText_.clear();qrSize_=0;qrModules_.clear();return;
+        }
+        qrText_=value;qrSize_=qrcodegen_getSize(code.data());
+        qrModules_.assign(static_cast<std::size_t>(qrSize_*qrSize_),0);
+        for(int j=0;j<qrSize_;++j)for(int i=0;i<qrSize_;++i)
+            qrModules_[static_cast<std::size_t>(j*qrSize_+i)]=qrcodegen_getModule(code.data(),i,j)?1:0;
+    }
+    const int n=qrSize_;if(n<=0)return;
+    const float cell=std::floor(size/(n+8)),edge=cell*(n+8);x+=(size-edge)/2;
+    shadow({x,y,edge,edge},20,14,.38f);
     fill({x,y,edge,edge},20,{1,1,1});
+    stroke({x,y,edge,edge},20,2,accent.with(.35f));
     for(int j=0;j<n;++j)for(int i=0;i<n;) { // runs, so no seams show between modules
-        int end=i;while(end<n&&qrcodegen_getModule(code.data(),end,j))++end;
+        int end=i;while(end<n&&qrModules_[static_cast<std::size_t>(j*n+end)])++end;
         if(end>i)fill({x+(i+4)*cell,y+(j+4)*cell,(end-i)*cell,cell+.5f},0,shell);
         i=end+1;
     }
 }
 void Interface::busy(float x,float y,float w) {
-    const float t=static_cast<float>(now_%1600000)/1600000,s=.5f-.5f*std::cos(t*6.2831853f),part=w*.28f;
-    fill({x,y,w,6},3,ink.with(.16f));fill({x+(w-part)*s,y,part,6},3,accent);
+    const float t=static_cast<float>(now_%1500000)/1500000,s=.5f-.5f*std::cos(t*6.2831853f),part=w*.3f;
+    fill({x,y,w,7},3.5f,ink.with(.14f));
+    fill({x+(w-part)*s-6,y-2,part+12,11},5.5f,accent.with(.22f));
+    fill({x+(w-part)*s,y,part,7},3.5f,accent);
 }
 ID2D1Bitmap1* Interface::find(const std::string& url,float* opacity) {
     const auto it=art_.find(url);if(it==art_.end())return nullptr;
     it->second.used=now_;if(opacity)*opacity=eased(now_,it->second.added,artFadeUs);return it->second.bitmap.get();
 }
 void Interface::addArt(const std::string& url,com_ptr<ID2D1Bitmap1> bitmap,const std::vector<std::string>& keep) {
-    constexpr std::size_t most=48;
+    constexpr std::size_t most=40;
     while(art_.size()>=most) {
         auto oldest=art_.end();
         for(auto it=art_.begin();it!=art_.end();++it)
@@ -263,6 +352,7 @@ void Interface::addArt(const std::string& url,com_ptr<ID2D1Bitmap1> bitmap,const
     }
     art_[url]={std::move(bitmap),now_,now_};
 }
+void Interface::trimArt() {art_.clear();}
 void Interface::forgetArt() {art_.clear();backdrop_=previousBackdrop_=nullptr;backdropUrl_.clear();}
 std::vector<std::string> Interface::artwork(const Snapshot& v,const UiState& ui) const {
     std::vector<std::string> out;const auto count=static_cast<unsigned>(v.games.size());
@@ -290,16 +380,20 @@ Interface::Overlay Interface::overlay(const Snapshot& v,const UiState& ui) noexc
 }
 bool Interface::overGame(const Snapshot& v,const UiState& ui) noexcept {return !(overlay(v,ui)==Overlay{});}
 bool Interface::changed(const Snapshot& v,const UiState& ui,std::uint64_t now) const {
-    return !(overlay(v,ui)==drawn_)||(quick_&&now<openedAt_+openUs+50000);
+    return !(overlay(v,ui)==drawn_)||(quick_&&(now<openedAt_+openUs+50000||focusMoving_));
 }
 void Interface::draw(const Snapshot& v,const UiState& ui,std::uint64_t now) {
+    opening_=openingTransform_=transitioning_=false;
     // Moves cover the same distance in the same time at 60 and 120 Hz.
-    const float ms=last_&&now>last_?std::min(100.f,(now-last_)/1000.f):100.f;ease_=1-std::exp(-ms/32);now_=last_=now;
+    const float ms=last_&&now>last_?std::min(100.f,(now-last_)/1000.f):100.f;
+    ease_=1-std::exp(-ms/28);fastEase_=1-std::exp(-ms/22);now_=last_=now;
     drawn_=overlay(v,ui);
-    if((ui.dialog!=dialog_&&ui.dialog!=Dialog::none&&ui.dialog!=Dialog::endGame)||(ui.quickMenu&&!quick_))openedAt_=now;
+    if(v.screen!=lastScreen_){screenAt_=now;lastScreen_=v.screen;if(v.screen!=Screen::streaming){placed_=false;focusMoving_=false;}}
+    if((ui.dialog!=dialog_&&ui.dialog!=Dialog::none)||(ui.quickMenu&&!quick_)){openedAt_=now;if(ui.quickMenu&&!quick_){placed_=false;focusMoving_=false;}}
+    if(ui.dialog!=dialog_&&ui.quickMenu){placed_=false;focusMoving_=false;}
     dialog_=ui.dialog;quick_=ui.quickMenu;
     if(v.screen==Screen::streaming) {
-        placed_=false;
+        if(!ui.quickMenu){placed_=false;focusMoving_=false;}
         if(ui.quickMenu)quickMenu(v,ui);
         else if(v.preferences.stats)statistics(v);
         if(drawn_.hold)pill("Keep holding to end the game",ui.exitHold);
@@ -310,8 +404,10 @@ void Interface::draw(const Snapshot& v,const UiState& ui,std::uint64_t now) {
     backdrop(v,ui);
     if(v.screen==Screen::library)library(v,ui);
     else {
-        placed_=false;place_.clear();
+        placed_=false;focusMoving_=false;place_.clear();
+        beginTransition(screenAt_,screenUs,14);
         if(v.screen==Screen::signIn)signIn(v);else message(v);
+        endTransition();
     }
 }
 void Interface::backdrop(const Snapshot& v,const UiState& ui) {
@@ -327,19 +423,26 @@ void Interface::backdrop(const Snapshot& v,const UiState& ui) {
     fill({0,0,W,H},0,shell);
     if(previousBackdrop_)picture(previousBackdrop_.get(),{0,0,W,H},0,1);
     if(backdrop_)picture(backdrop_.get(),{0,0,W,H},0,t);else if(previousBackdrop_)fill({0,0,W,H},0,shell.with(t));
-    if(v.screen==Screen::library)gradient({0,0,W,H},0,shell.with(.76f),shell.with(.97f));
-    else gradient({0,0,W,H},0,shell.with(.74f),shell.with(.9f));
+    if(v.screen==Screen::library)gradient({0,0,W,H},0,shell.with(.72f),shell.with(.97f));
+    else gradient({0,0,W,H},0,shell.with(.70f),shell.with(.92f));
 }
 void Interface::library(const Snapshot& v,const UiState& ui) {
     // Another list or page: the selection appears there instead of flying across the screen.
+    if(ui.tab!=lastTab_){tabAt_=now_;lastTab_=ui.tab;}
     const auto place=number(static_cast<int>(ui.tab))+(searching(ui)?"k":"")+number(static_cast<int>(v.page))+(v.catalogLoading?"l":"")+v.searchQuery;
-    if(place!=place_){place_=place;placed_=false;scroll_=-1;}
+    if(place!=place_){place_=place;placed_=false;scroll_=-1;lastSelected_=~0u;}
     if(!v.catalogLoading)loadingSince_=0;else if(!loadingSince_)loadingSince_=now_;
     topBar(v,ui.tab);
-    if(ui.tab==ConsoleTab::settings||searching(ui))fill(tray,panelRadius,panel.with(.94f));
+    beginTransition(tabAt_,tabUs,10);
+    if(ui.tab==ConsoleTab::settings||searching(ui)) {
+        shadow(tray,panelRadius,10,.26f);
+        fill(tray,panelRadius,panel.with(.92f));
+        stroke(tray,panelRadius,1.5f,ink.with(.1f));
+    }
     if(ui.tab==ConsoleTab::settings)settings(v,ui.settingRow);
     else if(ui.tab==ConsoleTab::search)search(v,ui);
     else catalog(v,ui);
+    endTransition();
     footer(v,ui);
     if(ui.dialog==Dialog::details)details(v,ui.selected);
     else if(ui.dialog==Dialog::account)account(v,ui.dialogFocus);
@@ -348,38 +451,60 @@ void Interface::topBar(const Snapshot& v,ConsoleTab selected) {
     constexpr float y=80,tabW=158,first=W/2-2*tabW;
     constexpr const char* names[]={"My games","All games","Search","Settings"};
     glyph(Glyph::lb,first-64,y,true);glyph(Glyph::rb,first+4*tabW+14,y,true);
+    float targetX=0,targetW=0;
     for(unsigned i=0;i<std::size(names);++i) {
         const auto tab=static_cast<ConsoleTab>(i);const bool on=tab==selected;
         const auto& type=on?strongSmall_:small_;const auto color=on?ink:muted;
         const float center=first+(i+.5f)*tabW,w=measure(names[i],type)+36,x=center-w/2;
-        tabIcon(tab,x+12,y,color);
+        if(on){targetX=x;targetW=w;}
+    }
+    if(!tabPlaced_){tabPlaced_=true;tabLineX_=targetX;tabLineW_=targetW;}
+    else {
+        tabLineX_+=(targetX-tabLineX_)*fastEase_;if(std::abs(targetX-tabLineX_)<.4f)tabLineX_=targetX;
+        tabLineW_+=(targetW-tabLineW_)*fastEase_;if(std::abs(targetW-tabLineW_)<.4f)tabLineW_=targetW;
+    }
+    fill({tabLineX_-12,y-22,tabLineW_+24,44},10,ink.with(.08f));
+    fill({tabLineX_,y+26,tabLineW_,4.5f},2.25f,accent);
+    for(unsigned i=0;i<std::size(names);++i) {
+        const auto tab=static_cast<ConsoleTab>(i);const bool on=tab==selected;
+        const auto& type=on?strongSmall_:small_;const auto color=on?ink:muted;
+        const float center=first+(i+.5f)*tabW,w=measure(names[i],type)+36,x=center-w/2;
+        tabIcon(tab,x+12,y,on?accent:color);
         text(names[i],{x+36,y-20,w-32,38},type,color);
-        if(on)fill({x,y+26,w,5},2.5f,accent);
     }
 
     float x=contentX+glyph(Glyph::view,contentX,y,true)+12;
     text("Account",{x,y-20,200,38},strongSmall_,ink);x+=measure("Account",strongSmall_)+18;
     const auto plan=opennow::planName(v.limits.plan);
     if(!plan.empty()) {
-        const float w=std::min(first-96-x,measure(plan,key_)+26);
-        fill({x,y-17,w,34},5,ink.with(.14f));text(plan,{x+10,y-18,w-20,34},key_,ink,Align::center);
+        const bool ultimate=plan=="Ultimate";
+        const float w=std::min(first-96-x,measure(plan,key_)+28);
+        fill({x,y-17,w,34},7,ultimate?accent.with(.16f):ink.with(.12f));
+        stroke({x,y-17,w,34},7,1.5f,ultimate?accent.with(.42f):ink.with(.18f));
+        text(plan,{x+10,y-18,w-20,34},key_,ultimate?ownedText:ink,Align::center);
     }
 
-    const auto clock=clockText();
+    const auto& clock=clockNow();
     constexpr float statusX=first+4*tabW+96;
     const float clockX=contentX+contentW-std::min(180.f,measure(clock,item_)+4);
     text(clock,{clockX,y-20,contentX+contentW-clockX,38},item_,ink,Align::right);
     if(const auto* r=dataCenter(v)) {
         const auto delay=r->latencyMs?number(static_cast<int>(r->latencyMs))+" ms":"";
         const float delayW=measure(delay,strongSmall_)+4,end=clockX-44;
-        if(!clock.empty())line(clockX-22,y-13,clockX-22,y+13,2,ink.with(.3f));
-        text(delay,{end-delayW,y-20,delayW,38},strongSmall_,ink,Align::right);
-        text(r->name,{statusX,y-20,end-statusX-(delay.empty()?0:delayW+14),38},small_,muted,Align::right);
+        if(!clock.empty())line(clockX-22,y-13,clockX-22,y+13,2,ink.with(.22f));
+        if(!delay.empty()) {
+            const float dotX=end-delayW-12;
+            circle(dotX,y,4.5f,latencyColor(static_cast<int>(r->latencyMs)));
+            text(delay,{end-delayW,y-20,delayW,38},strongSmall_,ink,Align::right);
+            text(r->name,{statusX,y-20,dotX-14-statusX,38},small_,muted,Align::right);
+        } else {
+            text(r->name,{statusX,y-20,end-statusX,38},small_,muted,Align::right);
+        }
     }
 }
 void Interface::footer(const Snapshot& v,const UiState& ui) {
     constexpr float y=990;
-    line(contentX,954,contentX+contentW,954,1.5f,ink.with(.18f));
+    line(contentX,954,contentX+contentW,954,1.5f,ink.with(.15f));
     std::vector<Hint> actions;
     if(ui.tab==ConsoleTab::settings) {
         actions={{{Glyph::a},"Change"},{{Glyph::x},"Measure delay"},{{Glyph::b},"Back"}};
@@ -400,45 +525,76 @@ void Interface::footer(const Snapshot& v,const UiState& ui) {
     hints(actions,contentX,y);
     text(::picture(v.preferences),{contentX+contentW-400,y-20,400,38},small_,muted,Align::right);
 }
-void Interface::tile(const opennow::LibraryItem& game,Box b,bool showOwned) {
-    const auto art=artBox(b);const bool wideTile=art.w>tileW+1;const auto& url=wideTile&&!game.hero.empty()?game.hero:game.art;
+void Interface::tile(const opennow::LibraryItem& game,Box b,bool showOwned,bool focused,float lift) {
+    const auto rawArt=artBox(b);const bool wideTile=rawArt.w>tileW+1;
+    // Uniform expansion around the cover center keeps artwork 100% uncropped while giving a crisp lift.
+    const float grow=focused?3.5f*lift:0.f;
+    const float growY=grow*(rawArt.h/rawArt.w);
+    const Box art=inflate(rawArt,grow,growY);
+    if(focused)shadow(art,tileRadius,12,.38f*lift);
+    else shadow(art,tileRadius,6,.20f);
+    const auto& url=wideTile&&!game.hero.empty()?game.hero:game.art;
     float opacity=1;auto* bitmap=find(url,&opacity);if(!bitmap&&wideTile)bitmap=find(game.art,&opacity);
     if(!bitmap||opacity<1) {
-        fill(art,tileRadius,surface);text(firstLetter(game.title),{art.x,art.y+(art.h-130)/2,art.w,130},code_,ink.with(.22f),Align::center);
+        fill(art,tileRadius,surface);text(firstLetter(game.title),{art.x,art.y+(art.h-130)/2,art.w,130},code_,ink.with(.20f),Align::center);
     }
     if(bitmap)artwork(bitmap,art,tileRadius,opacity);
-    const bool owned=showOwned&&game.owned;const float y=art.y+art.h+(wideTile?12.f:8.f),h=wideTile?42.f:30.f;
-    text(game.title,{b.x+2,y,b.w-4,h},wideTile?title_:strongSmall_,ink);
-    text(owned?"Owned on "+game.store:game.store,{b.x+2,y+h,b.w-4,28},small_,owned?ownedText:muted);
+    stroke(art,tileRadius,1.25f,ink.with(focused?.20f:.09f));
+    const bool owned=showOwned&&game.owned;const float y=rawArt.y+rawArt.h+(wideTile?12.f:8.f)+(focused?growY*.6f:0.f),h=wideTile?42.f:30.f;
+    text(game.title,{b.x+2,y,b.w-4,h},wideTile?title_:strongSmall_,focused?ink:ink.with(.92f));
+    if(owned) {
+        circle(b.x+7,y+h+14,4,accent);
+        text("Owned on "+game.store,{b.x+18,y+h,b.w-20,28},small_,ownedText);
+    } else {
+        text(game.store,{b.x+2,y+h,b.w-4,28},small_,muted);
+    }
 }
 void Interface::skeleton(float y,unsigned rows,bool featured) {
     if(now_<loadingSince_+skeletonDelayUs)return; // most lists arrive before this would be worth showing
     const unsigned count=rows*consoleGrid::columns-(featured?1:0);
+    const float sweep=static_cast<float>(now_%1600000)/1600000*6.2831853f;
     for(unsigned i=0;i<count;++i) {
         const auto c=consoleGrid::cellOf(i,featured);const auto art=artBox(place(i,featured,y));
-        const float glow=.5f+.5f*std::sin(static_cast<float>(now_%1800000)/1800000*6.2831853f-c.col*.6f-c.row*.4f);
-        const auto color=ink.with(.05f+.05f*glow);
-        fill(art,tileRadius,color);fill({art.x+2,art.y+art.h+14,art.w*.7f,16},6,color);fill({art.x+2,art.y+art.h+42,art.w*.4f,14},6,color);
+        const float wave=.5f+.5f*std::sin(sweep-c.col*.55f-c.row*.45f);
+        const auto color=ink.with(.045f+.055f*wave*wave);
+        fill(art,tileRadius,color);stroke(art,tileRadius,1,ink.with(.06f));
+        fill({art.x+2,art.y+art.h+14,art.w*.7f,16},6,color);fill({art.x+2,art.y+art.h+42,art.w*.4f,14},6,color);
     }
 }
 void Interface::gameGrid(const Snapshot& v,const UiState& ui,bool featured,float y,bool focus) {
     const auto count=static_cast<unsigned>(v.games.size());if(!count)return;
     const unsigned at=std::min(ui.selected,count-1);const float target=focus?consoleGrid::firstRow(at,featured)*rowPitch:0;
     if(scroll_<0)scroll_=target;else {scroll_+=(target-scroll_)*ease_;if(std::abs(target-scroll_)<.4f)scroll_=target;}
+    if(focus) {
+        if(at!=lastSelected_){lastSelected_=at;tileLift_=0;}
+        tileLift_+=(1-tileLift_)*fastEase_;if(1-tileLift_<.01f)tileLift_=1;
+    }
     const float shown=(focus?consoleGrid::visibleRows:1)*rowPitch;
-    const Box view{tray.x+2,y-12,tray.w-4,shown+4};const auto clip=rect(view);
+    const Box view{tray.x+2,y-14,tray.w-4,shown+8};const auto clip=rect(view);
     d2d_->PushAxisAlignedClip(&clip,D2D1_ANTIALIAS_MODE_ALIASED);
     const unsigned rows=consoleGrid::totalRows(count,featured),first=static_cast<unsigned>(scroll_/rowPitch);
+    // Draw unfocused tiles first, then the focused tile on top so its lift shadow never clips behind neighbors.
+    Box focusedBox{};bool drawFocused=false;
     for(unsigned r=first;r<std::min(rows,first+3);++r) {
         if(y+r*rowPitch-scroll_>view.y+view.h)break;
         const unsigned start=consoleGrid::rowStart(r,featured);
-        for(unsigned i=start,n=consoleGrid::rowLength(r,count,featured);i<start+n;++i){auto b=place(i,featured,y);b.y-=scroll_;tile(v.games[i],b,ui.tab!=ConsoleTab::myGames);}
+        for(unsigned i=start,n=consoleGrid::rowLength(r,count,featured);i<start+n;++i) {
+            auto b=place(i,featured,y);b.y-=scroll_;
+            if(focus&&i==at){focusedBox=b;drawFocused=true;}
+            else tile(v.games[i],b,ui.tab!=ConsoleTab::myGames,false,0);
+        }
     }
-    if(focus){auto b=follow(artBox(place(at,featured,y)));b.y-=scroll_;focusRing(b,tileRadius);}
+    if(drawFocused)tile(v.games[at],focusedBox,ui.tab!=ConsoleTab::myGames,true,tileLift_);
+    if(focus) {
+        const auto raw=artBox(place(at,featured,y));
+        const float grow=3.5f*tileLift_,growY=grow*(raw.h/raw.w);
+        auto b=follow(inflate(raw,grow,growY));b.y-=scroll_;
+        focusRing(b,tileRadius);
+    }
     d2d_->PopAxisAlignedClip();
     if(focus&&rows>consoleGrid::visibleRows) { // how far down the list this is
         const float track=shown-16,part=track*consoleGrid::visibleRows/rows,x=tray.x+tray.w-18;
-        fill({x,y,4,track},2,ink.with(.08f));fill({x,y+scroll_/(rows*rowPitch)*track,4,part},2,ink.with(.42f));
+        fill({x,y,4,track},2,ink.with(.08f));fill({x,y+scroll_/(rows*rowPitch)*track,4,part},2,accent.with(.55f));
     }
 }
 void Interface::notice(std::string_view heading,std::string_view body,const std::vector<Hint>& actions,float y) {
@@ -460,16 +616,24 @@ void Interface::search(const Snapshot& v,const UiState& ui) {
         if(v.catalogLoading)skeleton(resultsY,2,false);else gameGrid(v,ui,false,resultsY,true);
         return;
     }
-    const Box field{contentX,142,contentW,64};fill(field,tileRadius,shell.with(.7f));stroke(field,tileRadius,2,ink.with(.35f));
+    const Box field{contentX,142,contentW,64};
+    fill(field,tileRadius,shell.with(.78f));stroke(field,tileRadius,2,accent.with(.45f));
     const auto& typed=ui.searchInput;const float textX=field.x+24;
     if(typed.empty())text("Type the name of a game",{textX+14,field.y,900,62},label_,muted);
     else text(typed,{textX,field.y,field.w-60,62},label_,ink);
-    if(now_/530000%2==0)fill({textX+(typed.empty()?0:std::min(field.w-60,measure(typed,label_)+4)),field.y+16,3,32},0,accent);
+    if(now_/530000%2==0)fill({textX+(typed.empty()?0:std::min(field.w-60,measure(typed,label_)+4)),field.y+16,3,32},1.5f,accent);
     constexpr float space=12,keyW=(contentW-9*space)/10,keyH=60,keysY=226;
+    const Box focusedKey{contentX+ui.keyCol*(keyW+space),keysY+ui.keyRow*(keyH+space),keyW,keyH};
+    const auto keyGlow=follow(focusedKey);
     for(unsigned r=0;r<consoleKeyboard::rows;++r)for(unsigned c=0;c<consoleKeyboard::cols;++c) {
         const bool on=ui.keyRow==r&&ui.keyCol==c;const Box b{contentX+c*(keyW+space),keysY+r*(keyH+space),keyW,keyH};
-        fill(b,tileRadius,on?accent:ink.with(.09f));text(consoleKeyboard::label(r,c),{b.x,b.y,b.w,b.h-2},on?item_:label_,on?shell:ink,Align::center);
+        const std::string_view label=consoleKeyboard::label(r,c);
+        const bool submitKey=label=="Search";
+        fill(b,tileRadius,on?accent:submitKey?accent.with(.18f):ink.with(.08f));
+        if(!on)stroke(b,tileRadius,1,submitKey?accent.with(.42f):ink.with(.08f));
+        text(label,{b.x,b.y,b.w,b.h-2},on?item_:label_,on?shell:submitKey?ownedText:ink,Align::center);
     }
+    focusRing(keyGlow,tileRadius);
     constexpr float labelY=506,rowY=552;
     if(v.catalogLoading){text("Searching for "+quoted,{contentX,labelY,1200,40},item_,ink);skeleton(rowY,1,false);}
     else if(v.catalogFailed)notice("Could not search",sentence(v.message),{{{Glyph::y},"Try again"}},620);
@@ -487,21 +651,24 @@ void Interface::settings(const Snapshot& v,unsigned selected) {
     std::vector<float> at;float y=132;
     for(unsigned i=0;i<rows.size();++i){if(heading(i))y+=i?52.f:50.f;at.push_back(y);y+=rowH;}
     const auto focus=follow({contentX,at[std::min<std::size_t>(selected,at.size()-1)],listW,rowH-4});
-    fill(focus,tileRadius,ink.with(.1f));focusRing(focus,tileRadius);
+    fill(focus,tileRadius,ink.with(.11f));focusRing(focus,tileRadius);
     for(unsigned i=0;i<rows.size();++i) {
-        if(const char* name=heading(i))text(name,{contentX+20,at[i]-44,600,38},strongSmall_,muted);
+        if(const char* name=heading(i))text(name,{contentX+20,at[i]-44,600,38},strongSmall_,accent.with(.85f));
         const bool on=i==selected;const float middle=at[i]+rowH/2-2,end=contentX+listW-(on?56.f:20.f);
         text(rows[i].name,{contentX+20,at[i],380,rowH-6},on?item_:label_,ink);
         text(rows[i].value,{contentX+410,at[i],end-contentX-410,rowH-6},on?item_:label_,on?ink:muted,Align::right);
         if(on){const float w=std::min(end-contentX-410,measure(rows[i].value,item_));chevron(end-w-28,middle,-1,accent);chevron(end+28,middle,1,accent);}
     }
-    constexpr float x=1256,w=contentX+contentW-x;const auto setting=static_cast<opennow::Setting>(selected);
+    constexpr float cardX=1232,cardW=contentX+contentW-cardX;
+    const Box infoCard{cardX,154,cardW,760};
+    fill(infoCard,panelRadius,card.with(.72f));stroke(infoCard,panelRadius,1.5f,ink.with(.1f));
+    constexpr float x=cardX+28,w=cardW-56;const auto setting=static_cast<opennow::Setting>(selected);
     text(rows[std::min<std::size_t>(selected,rows.size()-1)].name,{x,182,w,48},title_,ink);
     text(opennow::settingHelp(setting,v.preferences,v.limits),{x,240,w,200},body_,ink);
-    text(opennow::appliesInGame(setting)?"Changes right away, even during a game.":"Applies to the next game you start.",{x,446,w,64},note_,muted);
-    line(x,540,x+w,540,1.5f,ink.with(.18f));
-    float factY=562;const auto fact=[&](const char* name,const std::string& value) {
-        if(value.empty())return;text(name,{x,factY,180,40},small_,muted);text(value,{x+184,factY,w-184,40},small_,ink);factY+=48;
+    text(opennow::appliesInGame(setting)?"Changes right away, even during a game.":"Applies to the next game you start.",{x,446,w,64},note_,ownedText);
+    line(x,536,x+w,536,1.5f,ink.with(.14f));
+    float factY=560;const auto fact=[&](const char* name,const std::string& value) {
+        if(value.empty())return;text(name,{x,factY,170,40},small_,muted);text(value,{x+174,factY,w-174,40},small_,ink);factY+=48;
     };
     const auto& plan=v.limits.plan;const auto& device=v.limits.device;
     fact("Console",opennow::consoleName(device.console));
@@ -516,21 +683,29 @@ void Interface::details(const Snapshot& v,unsigned selected) {
     if(selected>=v.games.size())return;
     const auto& game=v.games[selected];
     constexpr float edge=16,w=1120,artW=w-2*edge,artH=artW*9/16,h=edge+artH+192,x=(W-w)/2,y=(H-h)/2,inner=w-96,below=y+edge+artH;
-    dim(.68f);open({x,y,w,h});
-    fill({x,y,w,h},panelRadius,panel);
+    dim(.72f);open({x,y,w,h});
+    shadow({x,y,w,h},panelRadius,16,.48f);
+    fill({x,y,w,h},panelRadius,panel);stroke({x,y,w,h},panelRadius,1.5f,ink.with(.16f));
     const Box art{x+edge,y+edge,artW,artH};float opacity=1;auto* bitmap=find(game.hero.empty()?game.art:game.hero,&opacity);
     if(!bitmap)bitmap=find(game.art,&opacity);
     if(!bitmap||opacity<1)fill(art,tileRadius,surface);
     if(bitmap)artwork(bitmap,art,tileRadius,opacity);
     text(game.title,{x+48,below+18,inner,60},headline_,ink);
-    text(game.owned?"Owned on "+game.store:game.store,{x+48,below+80,inner,40},label_,game.owned?ownedText:ink);
+    if(game.owned) {
+        circle(x+55,below+100,4.5f,accent);
+        text("Owned on "+game.store,{x+68,below+80,inner-20,40},label_,ownedText);
+    } else {
+        text(game.store,{x+48,below+80,inner,40},label_,ink);
+    }
     text("Plays in "+::picture(v.preferences)+", up to "+number(v.preferences.mbps)+" Mb/s",{x+48,below+122,inner,40},small_,muted);
     hints({{{Glyph::a},"Play"},{{Glyph::b},"Close"}},x+w-48,below+142,Align::right);
     close();
 }
 void Interface::account(const Snapshot& v,unsigned focus) {
     constexpr float w=760,h=400,x=(W-w)/2,y=(H-h)/2,inner=w-96;
-    dim(.68f);open({x,y,w,h});fill({x,y,w,h},panelRadius,panel);
+    dim(.72f);open({x,y,w,h});
+    shadow({x,y,w,h},panelRadius,16,.48f);
+    fill({x,y,w,h},panelRadius,panel);stroke({x,y,w,h},panelRadius,1.5f,ink.with(.16f));
     text("Your account",{x+48,y+40,inner,54},headline_,ink);
     const auto plan=opennow::planName(v.limits.plan);
     text((plan.empty()?"Signed in to GeForce NOW.":"Signed in to GeForce NOW with the "+plan+" membership.")+" Signing out removes the account from this Xbox until you sign in again.",{x+48,y+112,inner,120},body_,muted);
@@ -581,25 +756,36 @@ void Interface::statistics(const Snapshot& v) {
     if(v.rttMs>=0)std::snprintf(ms,sizeof(ms),"%d",v.rttMs);
     if(v.receivedMbps>=0)std::snprintf(mbps,sizeof(mbps),"%.0f",v.receivedMbps);
     std::snprintf(line,sizeof(line),"%s FPS    %s ms    %s Mb/s",fps,ms,mbps);
-    const float w=measure(line,strongSmall_)+36;fill({left,top,w,42},tileRadius,shell.with(.84f));text(line,{left+18,top,w,40},strongSmall_,ink);
+    const float w=measure(line,strongSmall_)+52;
+    fill({left,top,w,42},10,shell.with(.86f));
+    stroke({left,top,w,42},10,1.25f,ink.with(.16f));
+    circle(left+18,top+21,4.5f,latencyColor(v.rttMs));
+    text(line,{left+34,top,w-34,40},strongSmall_,ink);
 }
 void Interface::quickMenu(const Snapshot& v,const UiState& ui) {
     // The guide reaches the edge of the TV. Its controls stay inside the safe area.
     constexpr float w=640,h=bottom-top,x=left,y=top,inner=w-80;
     constexpr Box guide{0,0,x+w,H};
-    open(guide);fill(guide,0,panel.with(.97f));
+    dim(.36f);
+    open(guide,true);
+    fill(guide,0,panel.with(.96f));
+    line(x+w,0,x+w,H,2,ink.with(.14f));
     fill({x+40,y+38,6,40},3,accent);
     text(v.title.empty()?"Quick Menu":v.title,{x+64,y+32,inner-24,52},title_,ink);
-    char value[32];const auto metric=[&](unsigned i,const char* name) {
-        const float mx=x+40+(i%2)*(inner/2),my=y+112+(i/2)*96.f;
-        text(name,{mx,my,inner/2-12,34},small_,muted);text(value,{mx,my+34,inner/2-12,44},title_,ink);
+    char value[32];const auto metric=[&](unsigned i,const char* name,Color dot) {
+        const float colW=(inner-14)/2,mx=x+40+(i%2)*(colW+14),my=y+108+(i/2)*96.f;
+        const Box box{mx,my,colW,84};
+        fill(box,10,card.with(.85f));stroke(box,10,1,ink.with(.09f));
+        if(dot.a>0){circle(mx+18,my+24,4,dot);text(name,{mx+30,my+8,colW-38,32},small_,muted);}
+        else text(name,{mx+14,my+8,colW-24,32},small_,muted);
+        text(value,{mx+14,my+36,colW-24,42},title_,ink);
     };
     const auto number=[&](const char* format,double n,bool known){if(known)std::snprintf(value,sizeof(value),format,n);else std::snprintf(value,sizeof(value),"Measuring");};
-    number("%.0f ms",v.rttMs,v.rttMs>=0);metric(0,"Network delay");
-    const unsigned here=v.queueUs+v.decodeUs+v.renderUs;number("%.1f ms",here/1000.0,here>0);metric(1,"Console delay");
-    number("%.0f FPS",v.shownFps,v.shownFps>=0);metric(2,"Frame rate");
-    number("%.0f Mb/s",v.receivedMbps,v.receivedMbps>=0);metric(3,"Bitrate");
-    line(x+40,y+318,x+w-40,y+318,1.5f,ink.with(.18f));
+    number("%.0f ms",v.rttMs,v.rttMs>=0);metric(0,"Network delay",v.rttMs>=0?latencyColor(v.rttMs):Color{0,0,0,0});
+    const unsigned here=v.queueUs+v.decodeUs+v.renderUs;number("%.1f ms",here/1000.0,here>0);metric(1,"Console delay",{0,0,0,0});
+    number("%.0f FPS",v.shownFps,v.shownFps>=0);metric(2,"Frame rate",v.shownFps>=0?accent:Color{0,0,0,0});
+    number("%.0f Mb/s",v.receivedMbps,v.receivedMbps>=0);metric(3,"Bitrate",{0,0,0,0});
+    line(x+40,y+318,x+w-40,y+318,1.5f,ink.with(.14f));
     if(ui.dialog==Dialog::endGame) {
         text("End this game?",{x+40,y+346,inner,52},title_,ink);
         text("Anything the game has not saved yet is lost.",{x+40,y+402,inner,70},body_,muted);
@@ -608,9 +794,10 @@ void Interface::quickMenu(const Snapshot& v,const UiState& ui) {
     } else {
         constexpr const char* names[]={"Resume","Stream statistics","Display sync","End game"};
         const std::string values[]={"",v.preferences.stats?"Shown":"Hidden",opennow::syncModeName(v.preferences.sync),""};
+        const Box activeBox=follow({x+24,y+342+std::min(ui.quickRow,3u)*76.f,w-48,68});
+        fill(activeBox,tileRadius,ink.with(.11f));focusRing(activeBox,tileRadius);
         for(unsigned i=0;i<4;++i) {
             const Box b{x+24,y+342+i*76.f,w-48,68};const bool on=ui.quickRow==i;
-            if(on){fill(b,tileRadius,ink.with(.1f));focusRing(b,tileRadius);}
             text(names[i],{b.x+18,b.y,240,b.h-2},on?item_:label_,ink);
             const float inset=on?48.f:18.f;
             text(values[i],{b.x+260,b.y,b.w-260-inset,b.h-2},on?item_:label_,on?ink:muted,Align::right);
@@ -630,6 +817,9 @@ void Interface::quickMenu(const Snapshot& v,const UiState& ui) {
 }
 void Interface::pill(std::string_view label,float progress) {
     const float w=measure(label,strongSmall_)+64,h=progress<0?54.f:66.f,x=(W-w)/2;
-    fill({x,top,w,h},16,shell.with(.88f));text(label,{x,top,w,52},strongSmall_,ink,Align::center);
+    shadow({x,top,w,h},16,10,.35f);
+    fill({x,top,w,h},16,shell.with(.90f));
+    stroke({x,top,w,h},16,1.5f,ink.with(.16f));
+    text(label,{x,top,w,52},strongSmall_,ink,Align::center);
     if(progress>=0){fill({x+32,top+50,w-64,6},3,ink.with(.2f));fill({x+32,top+50,std::max(6.f,(w-64)*std::min(1.f,progress)),6},3,warn);}
 }

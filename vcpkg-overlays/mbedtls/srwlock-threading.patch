@@ -1,0 +1,99 @@
+diff --git a/include/mbedtls/threading.h b/include/mbedtls/threading.h
+index 7b55a46..513bd0d 100644
+--- a/include/mbedtls/threading.h
++++ b/include/mbedtls/threading.h
+@@ -25,6 +25,20 @@ extern "C" {
+ #define MBEDTLS_ERR_THREADING_MUTEX_ERROR                 -0x001E
+ 
+ #if defined(MBEDTLS_THREADING_PTHREAD)
++#if defined(_WIN32)
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++typedef struct mbedtls_threading_mutex_t {
++    SRWLOCK MBEDTLS_PRIVATE(mutex);
++    char MBEDTLS_PRIVATE(state);
++
++} mbedtls_threading_mutex_t;
++#else
+ #include <pthread.h>
+ typedef struct mbedtls_threading_mutex_t {
+     pthread_mutex_t MBEDTLS_PRIVATE(mutex);
+@@ -38,6 +52,7 @@ typedef struct mbedtls_threading_mutex_t {
+ 
+ } mbedtls_threading_mutex_t;
+ #endif
++#endif
+ 
+ #if defined(MBEDTLS_THREADING_ALT)
+ /* You should define the mbedtls_threading_mutex_t type in your header */
+diff --git a/library/threading.c b/library/threading.c
+index 8764b3e..b77080b 100644
+--- a/library/threading.c
++++ b/library/threading.c
+@@ -48,6 +48,53 @@
+ #endif /* MBEDTLS_HAVE_TIME_DATE && !MBEDTLS_PLATFORM_GMTIME_R_ALT */
+ 
+ #if defined(MBEDTLS_THREADING_PTHREAD)
++#if defined(_WIN32)
++static void threading_mutex_init_pthread(mbedtls_threading_mutex_t *mutex)
++{
++    if (mutex == NULL) {
++        return;
++    }
++
++    InitializeSRWLock(&mutex->mutex);
++    mutex->state = 1;
++}
++
++static void threading_mutex_free_pthread(mbedtls_threading_mutex_t *mutex)
++{
++    if (mutex == NULL) {
++        return;
++    }
++
++    mutex->state = 0;
++}
++
++static int threading_mutex_lock_pthread(mbedtls_threading_mutex_t *mutex)
++{
++    if (mutex == NULL) {
++        return MBEDTLS_ERR_THREADING_BAD_INPUT_DATA;
++    }
++
++    AcquireSRWLockExclusive(&mutex->mutex);
++    return 0;
++}
++
++static int threading_mutex_unlock_pthread(mbedtls_threading_mutex_t *mutex)
++{
++    if (mutex == NULL) {
++        return MBEDTLS_ERR_THREADING_BAD_INPUT_DATA;
++    }
++
++    ReleaseSRWLockExclusive(&mutex->mutex);
++    return 0;
++}
++
++void (*mbedtls_mutex_init)(mbedtls_threading_mutex_t *) = threading_mutex_init_pthread;
++void (*mbedtls_mutex_free)(mbedtls_threading_mutex_t *) = threading_mutex_free_pthread;
++int (*mbedtls_mutex_lock)(mbedtls_threading_mutex_t *) = threading_mutex_lock_pthread;
++int (*mbedtls_mutex_unlock)(mbedtls_threading_mutex_t *) = threading_mutex_unlock_pthread;
++
++#define MUTEX_INIT  = { SRWLOCK_INIT, 1 }
++#else
+ static void threading_mutex_init_pthread(mbedtls_threading_mutex_t *mutex)
+ {
+     if (mutex == NULL) {
+@@ -107,6 +154,7 @@ int (*mbedtls_mutex_unlock)(mbedtls_threading_mutex_t *) = threading_mutex_unloc
+  * With pthreads we can statically initialize mutexes
+  */
+ #define MUTEX_INIT  = { PTHREAD_MUTEX_INITIALIZER, 1 }
++#endif
+ 
+ #endif /* MBEDTLS_THREADING_PTHREAD */
+ 

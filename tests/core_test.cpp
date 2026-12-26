@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Checks for the code this port adds or changes. Upstream's own tests cover the rest.
 #include "app.hpp"
+#include "classic_dtls.hpp"
 #include "../xbox/library_grid.hpp"
 #include "../xbox/display_modes.hpp"
 #include "../xbox/pad_gate.hpp"
@@ -34,6 +35,20 @@ struct FakeVideo:VideoSink {
 };
 struct FakeAudio:AudioSink {bool start(audio::Receiver&) override {return true;}void stop() override {}};
 template<class F> bool eventually(F f){for(int i=0;i<200;++i){if(f())return true;std::this_thread::sleep_for(std::chrono::milliseconds(5));}return false;}
+// Cover workers, catalog requests and login refresh invoke mbedTLS/PSA concurrently.
+void concurrentTls() {
+    std::atomic_bool go=false;
+    std::vector<std::thread> workers;
+    for(int t=0;t<4;++t)workers.emplace_back([&]{
+        while(!go.load(std::memory_order_acquire))std::this_thread::yield();
+        for(int i=0;i<6;++i) {
+            classic::dtls::Endpoint ep;std::string fp,err;
+            CHECK(ep.init(true,fp,err)&&!fp.empty());
+        }
+    });
+    go.store(true,std::memory_order_release);
+    for(auto& w:workers)w.join();
+}
 // The account refresh worker can parse a reply while the catalog worker is loading a page.
 void concurrentReplies() {
     constexpr char catalog[]=R"({"data":{"apps":{"items":[],"pageInfo":{"hasNextPage":false}}}})";
@@ -79,6 +94,9 @@ void signInRetries() {
 }
 void libraryNavigation() {
     CHECK(artworkUrl("https://img.nvidiagrid.net/apps/example/cover.jpg"));
+    CHECK(artworkUrl("https://img.nvidiagrid.net/apps/example/cover.jpg;f=jpg;w=480"));
+    CHECK(artworkUrl("https://img.nvidiagrid.net/apps/example/hero.jpg;f=jpg;w=960"));
+    CHECK(!artworkUrl("https://img.nvidiagrid.net/apps/example/cover.jpg?token=1"));
     CHECK(!artworkUrl("https://example.com/apps/cover.jpg"));
     CHECK(!artworkUrl("https://img.nvidiagrid.net/apps/../private"));
     // Rows of seven. The wide first game takes two columns, so its row holds six.
@@ -138,6 +156,10 @@ void audioBlock() {
     queue.pop(out);CHECK(out[0]==1234);
     queue.pop(out);queue.pop(out); // drains 768 frames cleanly
     queue.pop(out);CHECK(queue.underruns()==1&&queue.target()==960); // underrun expands target by 10 ms
+    // Sustained clean playout gently recovers the jitter target back to 10 ms.
+    queue.push(in,256,2);queue.push(in,256,2);queue.push(in,256,2);queue.push(in,256,2);queue.push(in,256,2);
+    for(unsigned i=0;i<audio::PlayoutQueue::recoverFrames/256+4;++i){queue.push(in,256,2);queue.pop(out);}
+    CHECK(queue.target()==480);
 }
 void media() {
     FakeVideo video;FakeAudio audio;Media m(video,audio);
@@ -289,6 +311,6 @@ int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    concurrentReplies();signInRetries();libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
+    concurrentReplies();concurrentTls();signInRetries();libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
     std::puts("core tests passed");
 }

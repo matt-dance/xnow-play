@@ -4,6 +4,7 @@
 #include "platform.h"
 #include "diagnostics.hpp"
 #include <algorithm>
+#include <exception>
 #include <utility>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Imaging.h>
@@ -15,7 +16,7 @@ std::string resized(const std::string& url) {return url+(url.find("GAME_BOX_ART"
 bool decode(Cover& cover,const opennow::Response& response) {
     using namespace winrt::Windows::Graphics::Imaging;
     using namespace winrt::Windows::Storage::Streams;
-    if(response.error||response.status!=200||!response.length)return false;
+    if(response.error||response.status!=200||!response.body||!response.length)return false;
     InMemoryRandomAccessStream stream;
     DataWriter writer(stream.GetOutputStreamAt(0));
     const auto* data=reinterpret_cast<const std::uint8_t*>(response.body);
@@ -46,11 +47,12 @@ Covers::Result fetchImage(Cover& cover,opennow::Http& http) {
     for(const auto& address:{resized(cover.url),cover.url}) {
         diagnostics::phase="art download";
         const auto response=opennow::Http::request(&http,"GET",address.c_str(),nullptr,nullptr,nullptr);
-        if(response.error||response.status>=500||response.status==429)return Covers::Result::retry;
         if(http.cancelled)break;
+        if(response.error||response.status>=500||response.status==429)return Covers::Result::retry;
         diagnostics::phase="art decode";
         try {if(decode(cover,response))return Covers::Result::ready;}
         catch(const winrt::hresult_error&) {} // try the original if the thumbnail cannot be decoded
+        catch(const std::exception&) {}
     }
     return Covers::Result::failed;
 }

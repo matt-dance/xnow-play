@@ -291,7 +291,7 @@ struct App::Worker {
         if(!cloud.allocationOrigin(login.cloudToken(),device,origin,sizeof(origin))){failure=cloud.allocationError();return false;}
         if(nativeCancelled())return false;
         classic::Environment env;
-        NativeTransport transport(media,settings);
+        NativeTransport transport(media,settings,wake.handle(),[](void* p){static_cast<WakeSignal*>(p)->consume();},&wake);
         transport.attach(env);
         // The upstream debug callback includes network addresses. Log only selected metrics here.
         env.request=services_.request?services_.request:Http::requestNative;

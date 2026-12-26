@@ -10,12 +10,19 @@ vcpkg_from_github(
     HEAD_REF development
     PATCHES
         enable-pthread.patch
+        srwlock-threading.patch
 )
 file(WRITE "${SOURCE_PATH}/framework/CMakeLists.txt" "# empty placeholder")
 
 # XNOW: WebRTC needs DTLS-SRTP (RFC 5764), which mbedTLS ships disabled.
 vcpkg_replace_string("${SOURCE_PATH}/include/mbedtls/mbedtls_config.h"
     "//#define MBEDTLS_SSL_DTLS_SRTP" "#define MBEDTLS_SSL_DTLS_SRTP")
+# XNOW: Cover workers, catalog requests and login refresh call mbedTLS (via libcurl/PSA)
+# concurrently. Enable built-in mutexes (SRWLOCK on Windows/UWP, pthread elsewhere).
+vcpkg_replace_string("${SOURCE_PATH}/include/mbedtls/mbedtls_config.h"
+    "//#define MBEDTLS_THREADING_C" "#define MBEDTLS_THREADING_C")
+vcpkg_replace_string("${SOURCE_PATH}/include/mbedtls/mbedtls_config.h"
+    "//#define MBEDTLS_THREADING_PTHREAD" "#define MBEDTLS_THREADING_PTHREAD")
 
 vcpkg_check_features(
     OUT_FEATURE_OPTIONS FEATURE_OPTIONS

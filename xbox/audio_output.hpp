@@ -2,6 +2,7 @@
 #pragma once
 #include "stream/media.hpp"
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <winrt/base.h>
 #include <xaudio2.h>

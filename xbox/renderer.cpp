@@ -101,6 +101,8 @@ void Renderer::resize(unsigned width,unsigned height) {
     DXGI_SWAP_CHAIN_DESC1 desc{};check_hresult(swapChain_->GetDesc1(&desc));
     d2d_->SetTarget(nullptr);context_->OMSetRenderTargets(0,nullptr,nullptr);
     target_=nullptr;canvas_=nullptr;
+    // Direct2D and D3D11 can defer releasing internal back-buffer references until flushed.
+    context_->ClearState();context_->Flush();
     check_hresult(swapChain_->ResizeBuffers(0,width,height,DXGI_FORMAT_UNKNOWN,desc.Flags));
     bindTargets();width_=static_cast<float>(width);height_=static_cast<float>(height);
 }
@@ -114,9 +116,19 @@ void Renderer::bindTargets() {
 Renderer::DrawResult Renderer::draw(const opennow::Snapshot& view,const UiState& ui,VideoDecoder& decoder,std::uint64_t now) {
     // Waiting before taking the picture means the newest one is shown.
     if(frameWaitable_)WaitForSingleObjectEx(frameWaitable_,100,TRUE);
+    if(!target_||!canvas_)bindTargets();
     const bool streaming=view.screen==opennow::Screen::streaming;
-    diagnostics::phase="art upload";
-    updateArt(view,ui);
+    if(streaming) {
+        if(!wasStreaming_) {
+            wasStreaming_=true;
+            if(!requested_.empty()){covers_.want({});requested_.clear();}
+            interface_->trimArt(); // keep backdrop for ending screen, free cover bitmaps for 4K decode headroom
+        }
+    } else {
+        wasStreaming_=false;
+        diagnostics::phase="art upload";
+        updateArt(view,ui);
+    }
     diagnostics::phase="render";
     auto* target=target_.get();
     context_->OMSetRenderTargets(1,&target,nullptr);
@@ -129,7 +141,7 @@ Renderer::DrawResult Renderer::draw(const opennow::Snapshot& view,const UiState&
             context_->ClearRenderTargetView(target,black);
         }
     } else {
-        if(current_){clearSrvCache();av_frame_free(&current_);}
+        if(current_){clearSrvCache();av_frame_free(&current_);constantsKey_={};}
         const float nocturne[4]={.043f,.059f,.102f,1}; // #0B0F1A Nocturne deep shell
         context_->ClearRenderTargetView(target,nocturne);
     }
@@ -159,10 +171,11 @@ Renderer::DrawResult Renderer::drawVideo(VideoDecoder& decoder,bool& fullViewpor
         if(current_)av_frame_free(&current_);
         current_=next.frame;
     }
-    if(!current_){fullViewport=false;return result;}
+    if(!current_||!current_->data[0]||current_->width<=0||current_->height<=0){fullViewport=false;return result;}
     auto* texture=reinterpret_cast<ID3D11Texture2D*>(current_->data[0]);
     const UINT slice=static_cast<UINT>(reinterpret_cast<std::uintptr_t>(current_->data[1]));
     D3D11_TEXTURE2D_DESC surface{};texture->GetDesc(&surface);
+    if(!surface.Width||!surface.Height){fullViewport=false;return result;}
     if(texture!=srvTexture_){clearSrvCache();srvTexture_=texture;}
     if(slice>=srvCache_.size())srvCache_.resize(static_cast<std::size_t>(slice)+1);
     auto& entry=srvCache_[slice];
@@ -180,7 +193,13 @@ Renderer::DrawResult Renderer::drawVideo(VideoDecoder& decoder,bool& fullViewpor
             fullViewport=false;return {};
         }
     }
-    const auto constants=conversion(*current_,surface);context_->UpdateSubresource(constants_.get(),0,nullptr,&constants,0,0);
+    const ConstantsKey key{current_->width,current_->height,static_cast<int>(current_->colorspace),
+        static_cast<int>(current_->color_range),surface.Width,surface.Height,surface.Format};
+    if(!(key==constantsKey_)) {
+        const auto constants=conversion(*current_,surface);
+        context_->UpdateSubresource(constants_.get(),0,nullptr,&constants,0,0);
+        constantsKey_=key;
+    }
     const float scale=std::min(width_/current_->width,height_/current_->height),w=current_->width*scale,h=current_->height*scale;
     fullViewport=(w>=width_-1.f&&h>=height_-1.f);
     if(!fullViewport) {
@@ -207,7 +226,7 @@ void Renderer::updateArt(const opennow::Snapshot& view,const UiState& ui) {
     auto missing=wanted;std::erase_if(missing,[this](const std::string& url){return interface_->hasArt(url);});
     if(missing!=requested_){covers_.want(missing);requested_=std::move(missing);}
     Cover cover;
-    for(int n=0;n<2&&covers_.take(cover);++n) {
+    for(int n=0;n<3&&covers_.take(cover);++n) {
         const D2D1_BITMAP_PROPERTIES1 properties{{DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED},96,96,D2D1_BITMAP_OPTIONS_NONE,nullptr};
         com_ptr<ID2D1Bitmap1> bitmap;
         if(SUCCEEDED(d2d_->CreateBitmap({cover.width,cover.height},cover.pixels.data(),cover.width*4,&properties,bitmap.put())))

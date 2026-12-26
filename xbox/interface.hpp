@@ -12,6 +12,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <winrt/base.h>
 struct Color {
@@ -29,12 +30,13 @@ public:
     // Over a game, true when draw() would show something, and when that differs from what it last drew.
     static bool overGame(const opennow::Snapshot&,const UiState&) noexcept;
     bool changed(const opennow::Snapshot&,const UiState&,std::uint64_t nowUs) const;
-    void hidden() noexcept {drawn_={};last_=0;quick_=false;} // a frame went out without calling draw()
+    void hidden() noexcept {drawn_={};last_=0;quick_=false;placed_=false;focusMoving_=false;} // a frame went out without calling draw()
     // Artwork this screen uses, most important first, then what is one move away.
     std::vector<std::string> artwork(const opennow::Snapshot&,const UiState&) const;
     bool hasArt(const std::string& url) const {return art_.contains(url);}
     void addArt(const std::string& url,winrt::com_ptr<ID2D1Bitmap1>,const std::vector<std::string>& keep);
-    void forgetArt();
+    void trimArt();   // frees cover bitmaps while keeping the active backdrop for ending screens
+    void forgetArt(); // frees every cached bitmap, including backdrops
 private:
     enum class Glyph {a,b,x,y,lb,rb,lt,rt,view,menu};
     enum class Align {left,center,right};
@@ -51,6 +53,7 @@ private:
     // Drawing
     void fill(Box,float radius,Color);
     void stroke(Box,float radius,float thickness,Color);
+    void shadow(Box,float radius,float spread=10,float alpha=.32f);
     void gradient(Box,float radius,Color top,Color bottom,float start=0); // starts this far down the box
     void picture(ID2D1Bitmap1*,Box,float radius,float opacity); // fills the box, cropping what does not fit
     void artwork(ID2D1Bitmap1*,Box,float radius,float opacity); // never crops
@@ -61,12 +64,15 @@ private:
     void focusRing(Box,float radius);
     void text(std::string_view,Box,const Font&,Color,Align=Align::left);
     float measure(std::string_view,const Font&);
+    const std::string& clockNow();
     float glyph(Glyph,float x,float centerY,bool draw);
     float hints(const std::vector<Hint>&,float x,float centerY,Align=Align::left); // returns the width
     void button(Box,std::string_view,bool focus,bool danger=false);
     Box follow(Box target); // moves the selection there smoothly
-    void open(Box);         // starts a panel's entrance, matched by close()
+    void open(Box,bool slideLeft=false); // starts a panel's entrance, matched by close()
     void close();
+    void beginTransition(std::uint64_t since,std::uint64_t duration,float liftY);
+    void endTransition();
     void dim(float alpha);
     void qr(const std::string&,float x,float y,float size);
     void busy(float x,float y,float w);
@@ -76,7 +82,7 @@ private:
     void library(const opennow::Snapshot&,const UiState&);
     void topBar(const opennow::Snapshot&,ConsoleTab);
     void footer(const opennow::Snapshot&,const UiState&);
-    void tile(const opennow::LibraryItem&,Box,bool showOwned);
+    void tile(const opennow::LibraryItem&,Box,bool showOwned,bool focused,float lift);
     void skeleton(float y,unsigned rows,bool featured);
     void gameGrid(const opennow::Snapshot&,const UiState&,bool featured,float y,bool focus);
     void pill(std::string_view,float progress);
@@ -97,10 +103,20 @@ private:
     std::map<std::array<float,9>,winrt::com_ptr<ID2D1LinearGradientBrush>> gradients_;
     Font large_,headline_,title_,item_,label_,small_,strongSmall_,key_,body_,note_,code_;
     std::map<std::string,Art> art_;
+    std::map<std::pair<const IDWriteTextFormat*,std::string>,float> measureCache_;
+    std::string clockCache_;std::uint64_t clockAt_=0;
+    std::string qrText_;int qrSize_=0;std::vector<std::uint8_t> qrModules_;
     // Motion
-    std::uint64_t now_=0,last_=0,loadingSince_=0,openedAt_=0,backdropAt_=0;
-    float ease_=1,scroll_=0;bool placed_=false,opening_=false;Box focus_{};
-    std::string place_;Dialog dialog_=Dialog::none;bool quick_=false;
+    std::uint64_t now_=0,last_=0,loadingSince_=0,openedAt_=0,backdropAt_=0,tabAt_=0,screenAt_=0;
+    float ease_=1,fastEase_=1,scroll_=-1,tabLineX_=0,tabLineW_=0,tileLift_=1;
+    bool placed_=false,tabPlaced_=false,focusMoving_=false,opening_=false,openingTransform_=false,transitioning_=false;
+    D2D1_MATRIX_3X2_F openTransform_{},transitionTransform_{};
+    Box focus_{};
+    std::string place_;
+    ConsoleTab lastTab_=ConsoleTab::myGames;
+    opennow::Screen lastScreen_=opennow::Screen::starting;
+    unsigned lastSelected_=~0u;
+    Dialog dialog_=Dialog::none;bool quick_=false;
     winrt::com_ptr<ID2D1Bitmap1> backdrop_,previousBackdrop_;std::string backdropUrl_;
     Overlay drawn_;
 };

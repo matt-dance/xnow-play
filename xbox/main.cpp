@@ -96,7 +96,7 @@ struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
             Windows::UI::ViewManagement::ApplicationViewBoundsMode::UseCoreWindow); // draw to the screen edges
         const auto dispatcher=CoreWindow::GetForCurrentThread().Dispatcher();
         while(!closed_) {
-            if(streaming_)decoder_->waitForFrame(4); // returns as soon as a picture is decoded
+            if(streaming_&&decoder_)decoder_->waitForFrame(4); // returns as soon as a picture is decoded
             diagnostics::phase="events";
             dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
             if(suspending_.exchange(false))suspend();
@@ -246,21 +246,32 @@ private:
         init_apartment(apartment_type::multi_threaded);
         opennow_raise_thread_priority(2);
         HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,TIMER_ALL_ACCESS);
-        std::uint64_t rumbleEnd=0;Gamepad rumbling{nullptr};
+        std::uint64_t rumbleEnd=0,padRefreshAt=0;Gamepad rumbling{nullptr},cachedPad{nullptr};
         const auto quiet=[&]{if(rumbleEnd){vibrate(rumbling,{});rumbling=nullptr;rumbleEnd=0;}};
         while(!stopInput_.load(std::memory_order_acquire)) {
-            const auto pad=readPad(inputDeadzone_.load(std::memory_order_relaxed));bool playing=false;
-            {
-                std::lock_guard guard(gateLock_);playing=gate_.isOpen();
-                if(playing)app_->input(gate_.filter(pad.state));
-            }
+            bool playing=false;
+            {std::lock_guard guard(gateLock_);playing=gate_.isOpen();}
             if(!playing) {
-                quiet();
-                if(inputWake_)WaitForSingleObjectEx(inputWake_,50,FALSE);
+                quiet();cachedPad=nullptr;padRefreshAt=0;
+                if(inputWake_)WaitForSingleObjectEx(inputWake_,200,FALSE);
                 else std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 continue;
             }
             const auto now=opennow_clock_us();
+            const int deadzone=inputDeadzone_.load(std::memory_order_relaxed);
+            Pad pad{};
+            if(cachedPad&&now<padRefreshAt) {
+                try {pad.device=cachedPad;pad.state=convert(cachedPad.GetCurrentReading(),deadzone);}
+                catch(const hresult_error&) {cachedPad=nullptr;}
+            }
+            if(!cachedPad||now>=padRefreshAt) {
+                pad=readPad(deadzone);cachedPad=pad.device;padRefreshAt=now+1000000;
+            }
+            {
+                std::lock_guard guard(gateLock_);playing=gate_.isOpen();
+                if(playing)app_->input(gate_.filter(pad.state));
+            }
+            if(!playing)continue;
             if(const auto r=app_->takeRumble();r&&pad.device&&inputVibration_.load(std::memory_order_relaxed)) {
                 vibrate(pad.device,{r->lowFrequency/65535.0,r->highFrequency/65535.0,0,0});
                 rumbling=pad.device;rumbleEnd=now+r->durationMs*1000ull;
@@ -305,6 +316,7 @@ private:
 // Only log relative addresses within this executable. Match them against this build's linker map.
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 LONG WINAPI crashed(EXCEPTION_POINTERS* info) {
+    if(!info||!info->ExceptionRecord)return EXCEPTION_CONTINUE_SEARCH;
     const auto* record=info->ExceptionRecord;char note[160];
     const auto base=reinterpret_cast<std::uintptr_t>(&__ImageBase);
     const auto* headers=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+__ImageBase.e_lfanew);

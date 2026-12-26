@@ -375,7 +375,7 @@ bool artworkUrl(const char* url) noexcept {
     const std::size_t length=std::strlen(url);
     if(length<=prefixLength||length>=sizeof(Game::art)||std::strstr(url,".."))return false;
     for(const char* p=url+prefixLength;*p;++p)
-        if(!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='/'||*p=='_'||*p=='-'||*p=='.'))return false;
+        if(!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='/'||*p=='_'||*p=='-'||*p=='.'||*p==';'||*p=='='))return false;
     return true;
 }
 namespace {
