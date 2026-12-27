@@ -82,7 +82,26 @@ Snapshot library() {
     const char* names[]={"Starfield","Halo Infinite","Cyberpunk 2077","The Witcher 3: Wild Hunt - Complete Edition","Forza Horizon 5","Control","Hades II","Sea of Thieves",
         "Warhammer 40,000: Space Marine 2 - Ultra Edition","Baldur's Gate 3","No Man's Sky","Pok\xC3\xA9 \xC3\x89lan","Diablo IV","Satisfactory","Path of Exile 2","Fortnite","Elden Ring","Valheim","Palworld","Stardew Valley","Factorio","Hollow Knight","Destiny 2","Apex Legends"};
     const char* stores[]={"Xbox","Steam","Epic Games Store","GOG","Ubisoft Connect","Battle.net"};
-    for(unsigned i=0;i<std::size(names);++i){const auto id=std::to_string(i);v.games.push_back({names[i],stores[i%6],"art"+id,i==5?"":"hero"+id,i%3==0});}
+    for(unsigned i=0;i<std::size(names);++i) {
+        const auto id=std::to_string(i);
+        LibraryItem item{names[i],stores[i%6],"art"+id,i==5?"":"hero"+id,i%3==0,{}};
+        if(i==0) { // Starfield: owned on Xbox and Steam
+            item.owned=true;item.store="Xbox";
+            item.stores={{0,"Xbox",true},{1,"Steam",true}};
+        } else if(i==3) { // The Witcher 3: multi-store (Xbox, Steam, GOG owned + Epic)
+            item.owned=true;item.store="Xbox";
+            item.stores={{10,"Xbox",true},{11,"Steam",true},{12,"GOG",true},{13,"Epic Games Store",false}};
+        } else if(i==2) { // Cyberpunk 2077: multi-store not owned
+            item.owned=false;item.store="Steam";
+            item.stores={{20,"Steam",false},{21,"GOG",false},{22,"Epic Games Store",false}};
+        } else if(i==6) { // Hades II: owned on Steam + Epic
+            item.owned=true;item.store="Steam";
+            item.stores={{30,"Steam",true},{31,"Epic Games Store",true}};
+        } else {
+            item.stores={{i,item.store,item.owned}};
+        }
+        v.games.push_back(std::move(item));
+    }
     return v;
 }
 // Use a single live renderer across page changes, incomplete artwork and empty snapshots.
@@ -117,7 +136,7 @@ void all(Canvas& c) {
     auto middle=browse;middle.page=11;middle.regions={{"US Mountain Northwest",123}};
     std::snprintf(middle.limits.plan.tier,sizeof(middle.limits.plan.tier),"PERFORMANCE");
     c.shot("04b-middle-page",middle,ui);
-    ui.dialog=Dialog::details;c.shot("05-details",browse,ui);ui.selected=5;c.shot("05b-details-cover-only",browse,ui);ui.selected=3;ui.dialog=Dialog::account;c.shot("06-account",browse,ui);
+    ui.dialog=Dialog::details;ui.dialogFocus=1;c.shot("05-details",browse,ui);ui.selected=5;ui.dialogFocus=0;c.shot("05b-details-cover-only",browse,ui);ui.selected=3;ui.dialog=Dialog::account;c.shot("06-account",browse,ui);
     ui={};auto v=home;v.games.clear();v.hasNext=false;v.catalogLoading=true;c.shot("07-loading-list",v,ui);
     v.catalogLoading=false;c.shot("08-empty-library",v,ui);v.catalogFailed=true;v.message="GeForce NOW did not answer. Check your connection";c.shot("09-list-failed",v,ui);
     ui.tab=ConsoleTab::search;v.catalogFailed=false;c.shot("10-search",v,ui);

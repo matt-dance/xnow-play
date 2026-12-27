@@ -28,7 +28,7 @@ struct Server {
     std::atomic<Native> native{Native::refuse};std::atomic_uint nativeCreates{0},nativeSeats{0};
     std::atomic_uint64_t seconds{100};
     std::atomic_uint deletes{0},nativeDeletes{0};
-    std::atomic_uint launches{0};
+    std::atomic_uint launches{0},lastLaunchAppId{0};
     std::atomic_bool secondUser{false},catalogDown{false},hold{false},breakWorker{false};
     static std::uint64_t clock(void* ctx){if(static_cast<Server*>(ctx)->breakWorker.exchange(false))throw std::runtime_error("test");return static_cast<Server*>(ctx)->seconds.load()*1000000ull;}
     static Response request(void* ctx,const char* method,const char* address,const char* body,const char*,const char*) {
@@ -50,7 +50,7 @@ struct Server {
         if(url.ends_with("/serviceUrls"))return json(R"({"gfnServiceInfo":{"gfnServiceEndpoints":[{"idpId":"PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg","streamingServiceUrl":"https://test.geforcenow.com/"}]}})");
         if(url.ends_with("/graphql")&&self.catalogDown)return {503};
         if(url.ends_with("/graphql"))return json(std::string(R"({"data":{"apps":{"items":[{"title":")")+(self.secondUser?"Beta":"Alpha")+
-            R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
+            R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"3","appStore":"Epic Games Store","gfn":{"library":{"status":"NOT_OWNED"}}},{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}},{"id":"2","appStore":"Xbox","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
         if(url.find("/subscriptions?")!=url.npos)return json(self.secondUser?R"({"membershipTier":"FREE"})":R"({"membershipTier":"ULTIMATE"})");
         if(std::string_view(method)=="DELETE") {
             if(url.ends_with("/native")){if(self.native==Native::keepsSeat)return {503};++self.nativeDeletes;return {204};}
@@ -69,6 +69,8 @@ struct Server {
                 return json(R"({"requestStatus":{"statusCode":1},"session":{"status":1,"sessionId":"native"}})");
             }
             CHECK(self.nativeDeletes==self.nativeSeats); // the native seat is gone before another one is asked for
+            if(const auto pos=payload.find(R"("appId":)");pos!=payload.npos)
+                self.lastLaunchAppId=static_cast<unsigned>(std::atoi(payload.data()+pos+8));
             ++self.launches;
             if(self.launches==3)return {0,nullptr,0,"Could not connect to 192.0.2.1"};
             return json(std::string(R"({"requestStatus":{"statusCode":1},"session":{"status":"queued","queuePosition":4,"sessionId":"seat)")+
@@ -164,12 +166,17 @@ int main() {
     auto first=screen(app,Screen::library);
     CHECK(server.deletes==2&&!std::filesystem::exists(path));
     CHECK(first.games.size()==1&&first.games[0].title=="Alpha"&&std::string_view(first.limits.plan.tier)=="ULTIMATE");
+    CHECK(first.games[0].stores.size()==2&&first.games[0].stores[0].store=="Steam"&&first.games[0].stores[1].store=="Xbox");
     CHECK(first.games[0].art=="https://img.nvidiagrid.net/apps/test.jpg");
     CHECK(first.games[0].hero=="https://img.nvidiagrid.net/apps/hero.jpg"&&first.games[0].owned);
     // Console Mode catalog switching: All Games browse -> Search -> back to My Games.
     app.setCatalogMode(CatalogMode::browse);
     auto browsed=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::browse&&!v.catalogLoading&&!v.games.empty();});
-    CHECK(browsed.games[0].title=="Alpha");
+    // Multi-store games combine into one entry with owned stores sorted first.
+    CHECK(browsed.games.size()==1&&browsed.games[0].title=="Alpha"&&browsed.games[0].stores.size()==3);
+    CHECK(browsed.games[0].stores[0].store=="Steam"&&browsed.games[0].stores[0].owned);
+    CHECK(browsed.games[0].stores[1].store=="Xbox"&&browsed.games[0].stores[1].owned);
+    CHECK(browsed.games[0].stores[2].store=="Epic Games Store"&&!browsed.games[0].stores[2].owned);
     app.search("Alpha");
     auto searched=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::search&&v.searchQuery=="Alpha"&&!v.catalogLoading&&!v.games.empty();});
     CHECK(searched.games[0].title=="Alpha");
@@ -221,7 +228,13 @@ int main() {
         pad.press(padMenu);CHECK(ui.tab==ConsoleTab::settings);pad.press(padB);CHECK(ui.tab==ConsoleTab::allGames);settled();
         pad.press(padY);CHECK(ui.tab==ConsoleTab::search&&!ui.searchOnResults);settled();
         pad.press(padA);CHECK(ui.searchInput=="Q");pad.press(padY);settled();CHECK(ui.searchOnResults&&app.snapshot().searchQuery=="Q");
-        pad.press(padX);CHECK(ui.dialog==Dialog::details);pad.press(padB);CHECK(ui.dialog==Dialog::none);
+        // Pressing A on a game opens the game screen where the player can choose which store to launch.
+        pad.press(padA);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==0);
+        pad.press(padRight);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==1);
+        pad.press(padRight);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==2);
+        pad.press(padLeft);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==1);
+        pad.press(padB);CHECK(ui.dialog==Dialog::none);
+        pad.press(padX);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==0);pad.press(padB);CHECK(ui.dialog==Dialog::none);
         pad.press(padView);CHECK(ui.dialog==Dialog::account&&ui.dialogFocus==0);pad.press(padA);
         CHECK(ui.dialog==Dialog::none&&app.snapshot().signedIn);
         pad.press(padB);pad.press(padB);CHECK(ui.tab==ConsoleTab::myGames);settled();
@@ -267,11 +280,13 @@ int main() {
     server.nativeCreates=0;
     app.launch(0,app.snapshot().games.at(0));screen(app,Screen::error);CHECK(server.nativeCreates==0&&server.launches==3);
     app.back();screen(app,Screen::library);
-    // Choosing WebRTC skips the native attempt.
+    // Choosing WebRTC skips the native attempt, and picking a specific store launches that store's appId.
     {
         auto p=app.snapshot().preferences;p.codec=CodecChoice::automatic;p.fps=30;p.engine=EngineChoice::webrtc;app.setPreferences(p);
     }
-    queue("seat4");CHECK(server.nativeCreates==0);
+    app.launch(0,app.snapshot().games.at(0),1); // second store variant: Xbox (id=2)
+    waitFor(app,[](const Snapshot& v){CHECK(v.screen==Screen::launching);return v.queuePosition==4;});
+    CHECK(server.nativeCreates==0&&server.lastLaunchAppId==2);
     server.hold=true;app.back();CHECK(app.snapshot().screen==Screen::ending);
     std::this_thread::sleep_for(std::chrono::milliseconds(30));CHECK(app.snapshot().screen==Screen::ending);
     server.hold=false;screen(app,Screen::library);CHECK(server.deletes==3&&!std::filesystem::exists(path));

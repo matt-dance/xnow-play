@@ -90,11 +90,13 @@ constexpr const char* connectionLost="The connection to the game was lost. Check
 constexpr const char* queueAds="Your plan's queue plays ads, which this app cannot show. Start the game in the official GeForce NOW app instead";
 struct App::Worker {
     enum class Kind {signIn,signOut,launch,page,catalogMode,search,refresh,back,preferences,measure};
-    struct Command {Kind kind;int value=0;std::string text;LibraryItem item;};
+    struct Command {Kind kind;int value=0;std::string text;LibraryItem item;unsigned storeIndex=0;};
     static bool isCatalog(const Command& c) noexcept {return c.kind==Kind::page||c.kind==Kind::catalogMode||c.kind==Kind::search||c.kind==Kind::refresh;}
     static bool replacesCatalog(const Command& c) noexcept {return c.kind==Kind::launch||(isCatalog(c)&&c.kind!=Kind::page);}
     static bool isTransition(const Command& c) noexcept {return c.kind==Kind::launch||c.kind==Kind::back;}
-    static LibraryItem item(const Game& g) {return {g.title,g.store,g.art,g.hero,g.owned};}
+    static bool matchesGame(const Game& g,const std::string& title,const std::string& store,bool owned) noexcept {
+        return title==g.title&&store==g.store&&owned==g.owned;
+    }
     Worker(VideoSink& v,AudioSink& a,const Device& d,Services services):services_(services),media(v,a),stream(media),
         login(request(),context(http),opennow_storage_file("account.bin")),
         cloud(request(),context(http),services.request?nullptr:Http::allowCloudEndpoint) {
@@ -427,15 +429,24 @@ struct App::Worker {
         case Kind::launch:
             if(authenticated&&idle&&failure.empty()&&c.value>=0) {
                 const auto& catalog=activeCatalog();
-                if(catalog.state==CloudState::catalog&&static_cast<unsigned>(c.value)<catalog.count&&item(catalog.games[c.value])==c.item) {
-                    // The saved choice stays as it is; only what NVIDIA is asked for is brought within the limits.
-                    Preferences use=preferences;constrain(use,limits);
-                    char note[128];std::snprintf(note,sizeof(note),"LAUNCH requested %dp%d %s %d Mb/s region=%s",use.height,use.fps,usesHevc(use)?"HEVC":"H.264",use.mbps,use.region.empty()?"auto":"manual");
-                    opennow_media_note(note);cloud.selectRegion(use.region.c_str());
-                    const auto settings=streamSettings(use);
-                    // The native attempt can take a while, so the time and the token are read again after it.
-                    if(settings.engine==StreamEngine::webrtc||nativeFailedBefore(settings)||launchNative(catalog.games[c.value],settings))
-                        cloud.launchEntry(activeSource(),static_cast<unsigned>(c.value),login.cloudToken(),device,clockUs()/1000000,settings,2);
+                if(catalog.state==CloudState::catalog) {
+                    unsigned entryIndex=static_cast<unsigned>(c.value);
+                    std::string expectedStore=c.item.store;
+                    bool expectedOwned=c.item.owned;
+                    bool valid=!c.item.stores.empty()
+                        ?(c.storeIndex<c.item.stores.size()&&(entryIndex=c.item.stores[c.storeIndex].catalogIndex,
+                          expectedStore=c.item.stores[c.storeIndex].store,expectedOwned=c.item.stores[c.storeIndex].owned,true))
+                        :true;
+                    if(valid&&entryIndex<catalog.count&&matchesGame(catalog.games[entryIndex],c.item.title,expectedStore,expectedOwned)) {
+                        // The saved choice stays as it is; only what NVIDIA is asked for is brought within the limits.
+                        Preferences use=preferences;constrain(use,limits);
+                        char note[128];std::snprintf(note,sizeof(note),"LAUNCH requested %dp%d %s %d Mb/s region=%s",use.height,use.fps,usesHevc(use)?"HEVC":"H.264",use.mbps,use.region.empty()?"auto":"manual");
+                        opennow_media_note(note);cloud.selectRegion(use.region.c_str());
+                        const auto settings=streamSettings(use);
+                        // The native attempt can take a while, so the time and the token are read again after it.
+                        if(settings.engine==StreamEngine::webrtc||nativeFailedBefore(settings)||launchNative(catalog.games[entryIndex],settings))
+                            cloud.launchEntry(activeSource(),entryIndex,login.cloudToken(),device,clockUs()/1000000,settings,2);
+                    }
                 }
             }
             break;
@@ -614,8 +625,26 @@ struct App::Worker {
         view.message.clear();view.page=lib.page;view.hasNext=lib.hasNext;
         const std::uint64_t shown=lib.revision*2ull+(catalogMode==CatalogMode::library?1:0);
         if(shown==gamesShown)return;
-        gamesShown=shown;view.games.resize(lib.count);
-        for(unsigned i=0;i<lib.count;++i)view.games[i]=item(lib.games[i]);
+        gamesShown=shown;view.games.clear();view.games.reserve(lib.count);
+        for(unsigned i=0;i<lib.count;++i) {
+            const auto& g=lib.games[i];
+            auto it=std::find_if(view.games.begin(),view.games.end(),[&](const LibraryItem& existing){return existing.title==g.title;});
+            if(it==view.games.end()) {
+                LibraryItem entry{g.title,g.store,g.art,g.hero,g.owned,{{i,g.store,g.owned}}};
+                view.games.push_back(std::move(entry));
+            } else {
+                if(it->art.empty()&&*g.art)it->art=g.art;
+                if(it->hero.empty()&&*g.hero)it->hero=g.hero;
+                if(g.owned)it->owned=true;
+                auto same=std::find_if(it->stores.begin(),it->stores.end(),[&](const StoreVariant& s){return s.store==g.store;});
+                if(same==it->stores.end())it->stores.push_back({i,g.store,g.owned});
+                else if(g.owned&&!same->owned)*same={i,g.store,g.owned};
+            }
+        }
+        for(auto& entry:view.games) {
+            std::stable_sort(entry.stores.begin(),entry.stores.end(),[](const StoreVariant& a,const StoreVariant& b){return a.owned&&!b.owned;});
+            if(!entry.stores.empty())entry.store=entry.stores.front().store;
+        }
     }
     // One failed step must not close the app: end the game, say so, and carry on.
     bool guardedStep() {
@@ -657,12 +686,12 @@ Snapshot App::snapshot() const {std::lock_guard g(worker_->lock);return worker_-
 void App::signIn() {worker_->post(Worker::Kind::signIn);}
 void App::signOut() {worker_->post(Worker::Kind::signOut);}
 // These change the snapshot at once: the worker may be busy for seconds, and the controller must not act on the old state.
-void App::launch(unsigned index,const LibraryItem& expected) {
+void App::launch(unsigned index,const LibraryItem& expected,unsigned storeIndex) {
     auto& w=*worker_;
     {
         std::lock_guard g(w.lock);
         if(w.view.screen!=Screen::library||w.view.catalogLoading)return;
-        w.supersede();w.commands.push_back({Worker::Kind::launch,static_cast<int>(index),{},expected});
+        w.supersede();w.commands.push_back({Worker::Kind::launch,static_cast<int>(index),{},expected,storeIndex});
         w.view.screen=Screen::launching;w.view.title=expected.title;w.view.message="Starting...";w.view.queuePosition=-1;
     }
     w.wake.signal();w.wakeCv.notify_one();

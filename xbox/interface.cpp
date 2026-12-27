@@ -87,6 +87,14 @@ std::string output(const opennow::Device& d) {
 std::string sentence(std::string text) {if(!text.empty()&&std::isalnum(static_cast<unsigned char>(text.back())))text+='.';return text;}
 std::string firstLetter(const std::string& title) {return title.empty()||static_cast<unsigned char>(title[0])>=0x80?"":title.substr(0,1);}
 const opennow::LibraryItem* selectedGame(const Snapshot& v,const UiState& ui) {return ui.selected<v.games.size()?&v.games[ui.selected]:nullptr;}
+std::string tileStoreLabel(const opennow::LibraryItem& game,bool showOwned,bool& showDot) {
+    const auto n=game.stores.size();
+    showDot=showOwned&&game.owned;
+    if(n<=1)return showDot?"Owned on "+game.store:game.store;
+    if(n==2&&game.stores[0].store.size()+game.stores[1].store.size()<=16)
+        return (showDot?"Owned · ":"")+game.stores[0].store+" · "+game.stores[1].store;
+    return (showDot?"Owned · ":"")+game.store+" +"+std::to_string(n-1);
+}
 }
 Interface::Interface(ID2D1DeviceContext* context,IDWriteFactory* write) {
     d2d_.copy_from(context);write_.copy_from(write);d2d_->GetFactory(factory_.put());
@@ -267,6 +275,15 @@ Box Interface::follow(Box to) {
     focusMoving_=moving;
     return focus_;
 }
+Box Interface::followDialog(Box to) {
+    if(!dialogPlaced_){dialogPlaced_=true;dialogFocus_=to;return to;}
+    const auto move=[this](float& at,float target){
+        at+=(target-at)*fastEase_;
+        if(std::abs(target-at)<.4f)at=target;
+    };
+    move(dialogFocus_.x,to.x);move(dialogFocus_.y,to.y);move(dialogFocus_.w,to.w);move(dialogFocus_.h,to.h);
+    return dialogFocus_;
+}
 void Interface::open(Box area,bool slideLeft) {
     const float t=eased(now_,openedAt_,openUs);opening_=t<1;openingTransform_=false;
     if(!opening_)return;
@@ -390,7 +407,7 @@ void Interface::draw(const Snapshot& v,const UiState& ui,std::uint64_t now) {
     drawn_=overlay(v,ui);
     if(v.screen!=lastScreen_){screenAt_=now;lastScreen_=v.screen;if(v.screen!=Screen::streaming){placed_=false;focusMoving_=false;}}
     if((ui.dialog!=dialog_&&ui.dialog!=Dialog::none)||(ui.quickMenu&&!quick_)){openedAt_=now;if(ui.quickMenu&&!quick_){placed_=false;focusMoving_=false;}}
-    if(ui.dialog!=dialog_&&ui.quickMenu){placed_=false;focusMoving_=false;}
+    if(ui.dialog!=dialog_){dialogPlaced_=false;if(ui.quickMenu){placed_=false;focusMoving_=false;}}
     dialog_=ui.dialog;quick_=ui.quickMenu;
     if(v.screen==Screen::streaming) {
         if(!ui.quickMenu){placed_=false;focusMoving_=false;}
@@ -444,7 +461,7 @@ void Interface::library(const Snapshot& v,const UiState& ui) {
     else catalog(v,ui);
     endTransition();
     footer(v,ui);
-    if(ui.dialog==Dialog::details)details(v,ui.selected);
+    if(ui.dialog==Dialog::details)details(v,ui.selected,ui.dialogFocus);
     else if(ui.dialog==Dialog::account)account(v,ui.dialogFocus);
 }
 void Interface::topBar(const Snapshot& v,ConsoleTab selected) {
@@ -511,7 +528,7 @@ void Interface::footer(const Snapshot& v,const UiState& ui) {
     } else if(searching(ui)) {
         actions={{{Glyph::a},"Select"},{{Glyph::x},"Delete"},{{Glyph::y},"Search"},{{Glyph::b},"Back"}};
     } else if(!v.games.empty()&&!v.catalogLoading) {
-        actions={{{Glyph::a},"Play"},{{Glyph::x},"Details"}};
+        actions={{{Glyph::a},"Select"}};
         if(ui.tab==ConsoleTab::search)actions.push_back({{Glyph::b},"Keyboard"});
         else actions.push_back({{Glyph::y},"Search"});
         std::vector<Glyph> triggers;
@@ -540,13 +557,14 @@ void Interface::tile(const opennow::LibraryItem& game,Box b,bool showOwned,bool 
     }
     if(bitmap)artwork(bitmap,art,tileRadius,opacity);
     stroke(art,tileRadius,1.25f,ink.with(focused?.20f:.09f));
-    const bool owned=showOwned&&game.owned;const float y=rawArt.y+rawArt.h+(wideTile?12.f:8.f)+(focused?growY*.6f:0.f),h=wideTile?42.f:30.f;
+    bool showDot=false;const auto storeText=tileStoreLabel(game,showOwned,showDot);
+    const float y=rawArt.y+rawArt.h+(wideTile?12.f:8.f)+(focused?growY*.6f:0.f),h=wideTile?42.f:30.f;
     text(game.title,{b.x+2,y,b.w-4,h},wideTile?title_:strongSmall_,focused?ink:ink.with(.92f));
-    if(owned) {
+    if(showDot) {
         circle(b.x+7,y+h+14,4,accent);
-        text("Owned on "+game.store,{b.x+18,y+h,b.w-20,28},small_,ownedText);
+        text(storeText,{b.x+18,y+h,b.w-20,28},small_,ownedText);
     } else {
-        text(game.store,{b.x+2,y+h,b.w-4,28},small_,muted);
+        text(storeText,{b.x+2,y+h,b.w-4,28},small_,muted);
     }
 }
 void Interface::skeleton(float y,unsigned rows,bool featured) {
@@ -679,10 +697,13 @@ void Interface::settings(const Snapshot& v,unsigned selected) {
     const auto* region=dataCenter(v);
     fact("Data center",v.measuring?"Measuring delay...":region?region->name+(region->latencyMs?", "+number(static_cast<int>(region->latencyMs))+" ms":""):v.preferences.region.empty()?"Chosen by NVIDIA":v.preferences.region);
 }
-void Interface::details(const Snapshot& v,unsigned selected) {
+void Interface::details(const Snapshot& v,unsigned selected,unsigned storeFocus) {
     if(selected>=v.games.size())return;
     const auto& game=v.games[selected];
-    constexpr float edge=16,w=1120,artW=w-2*edge,artH=artW*9/16,h=edge+artH+192,x=(W-w)/2,y=(H-h)/2,inner=w-96,below=y+edge+artH;
+    std::vector<opennow::StoreVariant> stores=game.stores;
+    if(stores.empty())stores.push_back({selected,game.store,game.owned});
+    const unsigned active=std::min<unsigned>(storeFocus,static_cast<unsigned>(stores.size())-1);
+    constexpr float edge=16,w=1120,artW=w-2*edge,artH=artW*9/16,h=edge+artH+246,x=(W-w)/2,y=(H-h)/2,inner=w-96,below=y+edge+artH;
     dim(.72f);open({x,y,w,h});
     shadow({x,y,w,h},panelRadius,16,.48f);
     fill({x,y,w,h},panelRadius,panel);stroke({x,y,w,h},panelRadius,1.5f,ink.with(.16f));
@@ -690,15 +711,46 @@ void Interface::details(const Snapshot& v,unsigned selected) {
     if(!bitmap)bitmap=find(game.art,&opacity);
     if(!bitmap||opacity<1)fill(art,tileRadius,surface);
     if(bitmap)artwork(bitmap,art,tileRadius,opacity);
-    text(game.title,{x+48,below+18,inner,60},headline_,ink);
-    if(game.owned) {
-        circle(x+55,below+100,4.5f,accent);
-        text("Owned on "+game.store,{x+68,below+80,inner-20,40},label_,ownedText);
-    } else {
-        text(game.store,{x+48,below+80,inner,40},label_,ink);
+    text(game.title,{x+48,below+16,inner,54},headline_,ink);
+    text(stores.size()>1?"Choose store to launch from":"Store",{x+48,below+72,420,30},small_,muted);
+    text("Plays in "+::picture(v.preferences)+", up to "+number(v.preferences.mbps)+" Mb/s",{x+48,below+72,inner,30},small_,muted,Align::right);
+    constexpr float pillGap=14,pillH=52,pillY=110;
+    std::vector<float> widths;widths.reserve(stores.size());float totalW=0;
+    for(const auto& s:stores) {
+        const float pw=std::max(132.f,measure(s.store,item_)+(s.owned?60.f:44.f));
+        widths.push_back(pw);totalW+=pw;
     }
-    text("Plays in "+::picture(v.preferences)+", up to "+number(v.preferences.mbps)+" Mb/s",{x+48,below+122,inner,40},small_,muted);
-    hints({{{Glyph::a},"Play"},{{Glyph::b},"Close"}},x+w-48,below+142,Align::right);
+    const float gaps=pillGap*static_cast<float>(stores.size()-1);
+    const float fitScale=totalW+gaps>inner?(inner-gaps)/totalW:1.f;
+    std::vector<Box> pills;pills.reserve(stores.size());
+    float px=x+48;
+    for(std::size_t i=0;i<stores.size();++i) {
+        const float pw=widths[i]*fitScale;
+        pills.push_back({px,below+pillY,pw,pillH});
+        px+=pw+pillGap;
+    }
+    const Box focus=followDialog(pills[active]);
+    fill(focus,10,accent.with(.16f));
+    for(std::size_t i=0;i<stores.size();++i) {
+        const Box b=pills[i];const bool on=i==active;const auto& s=stores[i];
+        if(!on){fill(b,10,ink.with(.06f));stroke(b,10,1.5f,ink.with(.13f));}
+        if(s.owned) {
+            circle(b.x+20,b.y+b.h/2,4.5f,accent);
+            text(s.store,{b.x+34,b.y,b.w-48,b.h-2},on?item_:label_,on?ink:ink.with(.84f),Align::left);
+        } else {
+            text(s.store,{b.x+16,b.y,b.w-32,b.h-2},on?item_:label_,on?ink:muted,Align::center);
+        }
+    }
+    focusRing(focus,10);
+    line(x+48,below+178,x+w-48,below+178,1.5f,ink.with(.12f));
+    const auto& chosen=stores[active];
+    if(chosen.owned) {
+        circle(x+55,below+210,4.5f,accent);
+        text("Owned on "+chosen.store,{x+68,below+190,620,40},small_,ownedText);
+    } else {
+        text("Requires ownership on "+chosen.store,{x+48,below+190,620,40},small_,muted);
+    }
+    hints({{{Glyph::a},"Play"},{{Glyph::b},"Back"}},x+w-48,below+210,Align::right);
     close();
 }
 void Interface::account(const Snapshot& v,unsigned focus) {

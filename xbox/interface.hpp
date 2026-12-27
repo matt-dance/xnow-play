@@ -69,6 +69,7 @@ private:
     float hints(const std::vector<Hint>&,float x,float centerY,Align=Align::left); // returns the width
     void button(Box,std::string_view,bool focus,bool danger=false);
     Box follow(Box target); // moves the selection there smoothly
+    Box followDialog(Box target);
     void open(Box,bool slideLeft=false); // starts a panel's entrance, matched by close()
     void close();
     void beginTransition(std::uint64_t since,std::uint64_t duration,float liftY);
@@ -90,7 +91,7 @@ private:
     void search(const opennow::Snapshot&,const UiState&);
     void settings(const opennow::Snapshot&,unsigned row);
     void notice(std::string_view title,std::string_view body,const std::vector<Hint>&,float centerY);
-    void details(const opennow::Snapshot&,unsigned selected);
+    void details(const opennow::Snapshot&,unsigned selected,unsigned storeFocus);
     void account(const opennow::Snapshot&,unsigned focus);
     void message(const opennow::Snapshot&);
     void signIn(const opennow::Snapshot&);
@@ -109,9 +110,9 @@ private:
     // Motion
     std::uint64_t now_=0,last_=0,loadingSince_=0,openedAt_=0,backdropAt_=0,tabAt_=0,screenAt_=0;
     float ease_=1,fastEase_=1,scroll_=-1,tabLineX_=0,tabLineW_=0,tileLift_=1;
-    bool placed_=false,tabPlaced_=false,focusMoving_=false,opening_=false,openingTransform_=false,transitioning_=false;
+    bool placed_=false,dialogPlaced_=false,tabPlaced_=false,focusMoving_=false,opening_=false,openingTransform_=false,transitioning_=false;
     D2D1_MATRIX_3X2_F openTransform_{},transitionTransform_{};
-    Box focus_{};
+    Box focus_{},dialogFocus_{};
     std::string place_;
     ConsoleTab lastTab_=ConsoleTab::myGames;
     opennow::Screen lastScreen_=opennow::Screen::starting;

@@ -18,7 +18,18 @@
 namespace opennow {
 enum class Screen { starting, signIn, loading, library, launching, streaming, ending, error };
 enum class CatalogMode { library, browse, search };
-struct LibraryItem { std::string title,store,art,hero; bool owned=false; bool operator==(const LibraryItem&) const=default; };
+struct StoreVariant {
+    unsigned catalogIndex=0;
+    std::string store;
+    bool owned=false;
+    bool operator==(const StoreVariant&) const=default;
+};
+struct LibraryItem {
+    std::string title,store,art,hero;
+    bool owned=false;
+    std::vector<StoreVariant> stores;
+    bool operator==(const LibraryItem&) const=default;
+};
 struct Snapshot {
     Screen screen=Screen::starting;
     std::string message;                 // one line for the user
@@ -58,7 +69,7 @@ public:
     Snapshot snapshot() const;
     void signIn();
     void signOut();
-    void launch(unsigned index,const LibraryItem& expected); // ignored unless the catalog still has it there
+    void launch(unsigned index,const LibraryItem& expected,unsigned storeIndex=0); // ignored unless the catalog still has it there
     void page(int direction);
     void setCatalogMode(CatalogMode);
     void search(const std::string& query);

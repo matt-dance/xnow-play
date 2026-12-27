@@ -111,7 +111,12 @@ int main(int argc,char** argv) {
         } else if(s.screen==Screen::library&&!launched) {
             std::cout<<"Plan: "<<(s.limits.plan.loaded?s.limits.plan.tier:"unknown")<<"\n";
             for(const auto& row:settingRows(s.preferences,s.limits,s.regions))std::cout<<"  "<<row.name<<": "<<row.value<<"\n";
-            for(std::size_t i=0;i<s.games.size();++i)std::cout<<i<<"  "<<s.games[i].title<<"  ["<<s.games[i].store<<"]\n";
+            for(std::size_t i=0;i<s.games.size();++i) {
+                std::cout<<i<<"  "<<s.games[i].title<<"  [";
+                if(s.games[i].stores.empty())std::cout<<s.games[i].store;
+                else for(std::size_t j=0;j<s.games[i].stores.size();++j)std::cout<<(j?", ":"")<<s.games[i].stores[j].store;
+                std::cout<<"]\n";
+            }
             if(game.empty())break;
             // By name: the list is ordered by last played, so numbers change after every game.
             const auto lower=[](std::string t){for(char& c:t)if(c>='A'&&c<='Z')c+=32;return t;};

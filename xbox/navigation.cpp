@@ -123,8 +123,13 @@ void Navigation::menus(const Snapshot& view,const Input& in,App& app) {
 }
 void Navigation::dialog(const Snapshot& view,const Input& in,App& app) {
     if(ui_.dialog==Dialog::details) {
-        if(in.pressed&(padB|padX))ui_.dialog=Dialog::none;
-        else if((in.pressed&padA)&&ui_.selected<view.games.size()){ui_.dialog=Dialog::none;app.launch(ui_.selected,view.games[ui_.selected]);}
+        if(ui_.selected>=view.games.size()){ui_.dialog=Dialog::none;ui_.dialogFocus=0;return;}
+        const auto& game=view.games[ui_.selected];
+        const unsigned storeCount=std::max<unsigned>(1,static_cast<unsigned>(game.stores.size()));
+        if(ui_.dialogFocus>=storeCount)ui_.dialogFocus=0;
+        if(in.dx&&storeCount>1)ui_.dialogFocus=step(ui_.dialogFocus,in.dx,storeCount);
+        if(in.pressed&(padB|padX)){ui_.dialog=Dialog::none;ui_.dialogFocus=0;}
+        else if(in.pressed&padA){const unsigned store=ui_.dialogFocus;ui_.dialog=Dialog::none;ui_.dialogFocus=0;app.launch(ui_.selected,game,store);}
         return;
     }
     if(in.dx)ui_.dialogFocus^=1;
@@ -135,8 +140,7 @@ void Navigation::grid(const Snapshot& view,const Input& in,App& app,bool feature
     const auto count=static_cast<unsigned>(view.games.size());
     if(!count)return;
     ui_.selected=consoleGrid::move(ui_.selected,count,in.dx,in.dy,featured);
-    if(in.pressed&padA)app.launch(ui_.selected,view.games[ui_.selected]);
-    else if(in.pressed&padX)ui_.dialog=Dialog::details;
+    if(in.pressed&(padA|padX)){ui_.dialog=Dialog::details;ui_.dialogFocus=0;}
     else if(in.nextPage&&view.hasNext){app.page(1);ui_.selected=0;}
     else if(in.previousPage&&view.page){app.page(-1);ui_.selected=0;}
 }
