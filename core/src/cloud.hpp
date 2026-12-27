@@ -13,7 +13,7 @@ struct Game { char id[96]{}, title[160]{}, store[48]{}, art[160]{}, hero[160]{};
     // HDR with its value (1 on, 0 off, -1 no such key). Not part of the forwarder entry.
     unsigned char catalogFeatures=0; signed char catalogHdr=-1; char catalogHdrKey[40]{}; };
 enum class CloudState { idle, loading, catalog, starting, queued, ready, failed };
-enum class CatalogSource { browse, library };
+enum class CatalogSource { browse, library, search };
 enum class SessionCheck { unknown, running, over };
 // What a requestStatus says, for both engines. NVIDIA refuses starts that follow each other too quickly (live: HTTP 429,
 // code 10), and answers with a session that keeps waiting while it updates the game (code 41).
@@ -21,13 +21,14 @@ bool rateLimited(const cJSON* requestStatus) noexcept;
 bool patching(const cJSON* requestStatus) noexcept;
 constexpr const char* rateLimitText="GeForce NOW limits how quickly games can be started. Wait a few minutes, then try again";
 enum class RecoveryResult { none, pending, conflict, failed };
-constexpr unsigned catalogPageSize=24;
+constexpr unsigned catalogPageSize=36;
+constexpr unsigned catalogMaxVariants=160;
 constexpr unsigned catalogMaxPages=128;
 constexpr unsigned emptyPageSkips=12;
 enum class SignalingSource { none, explicitUrl, streamConnection, alternateConnection, sessionControl };
 struct CloudView {
     CloudState state=CloudState::idle;
-    Game games[60]{};
+    Game games[catalogMaxVariants]{};
     unsigned count=0, selected=0;
     unsigned revision=0;
     unsigned page=0;
@@ -85,14 +86,17 @@ class Cloud {
 public:
     Cloud(Request r,void* c,TrustEndpoint trust=nullptr):request_(r),context_(c),trust_(trust){}
     void load(const char* jwt,const char* device,const char* search="",bool next=false) noexcept;
+    void search(const char* jwt,const char* device,const char* query) noexcept;
     void loadPage(CatalogSource source,unsigned page,const char* jwt,const char* device,int direction=1) noexcept;
     void select(int delta) noexcept;
     void focus(unsigned index) noexcept;
     void launch(const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings={},unsigned audioChannels=2) noexcept;
     void launchEntry(CatalogSource source,unsigned index,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2) noexcept;
+    void launchGame(const Game& game,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2) noexcept;
     void launchId(const char* appId,const char* store,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2) noexcept;
     void dismissLaunchError() noexcept;
     RecoveryResult recover(const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels=2,const Session* retained=nullptr,bool allowRetainedResume=true,const Game* requested=nullptr) noexcept;
+    RecoveryResult resumeRetained(const char* jwt,const char* device,std::uint64_t now,const char* sessionId,const char* controlBase,const StreamSettings& settings,unsigned audioChannels,const Game& game) noexcept;
     void tick(const char* jwt,const char* device,std::uint64_t now) noexcept;
     bool stop(const char* jwt,const char* device,Request transport=nullptr) noexcept;
     // Asks NVIDIA whether the current session still exists, without changing anything here.
@@ -117,6 +121,7 @@ public:
     const NetworkView& network() const noexcept {return network_;}
     const CloudView& view() const {return view_;}
     const CloudView& library() const {return library_;}
+    const CloudView& searchView() const {return searchView_;}
     const Session& session() const {return session_;}
     // Origin that polls, resumes and deletes the current session (the classic engine's control base).
     const char* controlBase() const noexcept {return *controlBase_?controlBase_:base_;}
@@ -146,7 +151,7 @@ private:
     Request request_;void* context_;
     QueueAd ad_{};
     TrustEndpoint trust_;
-    CloudView view_{},library_{};Session session_{};
+    CloudView view_{},library_{},searchView_{};Session session_{};
     NetworkView network_{};
     StreamSettings allocationSettings_{};
     char base_[512]{},vpc_[128]{},search_[128]{};
@@ -160,7 +165,7 @@ private:
     unsigned audioCapacity_=2;
     bool recoveryBlocked_=false,resumePending_=false;
     std::uint64_t conflictUntil_=0,resumeDeadline_=0,currentNow_=0;
-    char browseCursors_[catalogMaxPages][128]{},libraryCursors_[catalogMaxPages][128]{};
+    char browseCursors_[catalogMaxPages][128]{},libraryCursors_[catalogMaxPages][128]{},searchCursors_[catalogMaxPages][128]{};
     std::uint64_t nextPoll_=0;
 };
 bool trustedCloudUrl(const char*) noexcept;

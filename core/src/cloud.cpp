@@ -366,7 +366,8 @@ bool trustedCloudUrl(const char* url) noexcept {
     return false;
 }
 bool ownedLibraryStatus(const char* status) noexcept {
-    return status&&(!std::strcmp(status,"MANUAL")||!std::strcmp(status,"PLATFORM_SYNC")||!std::strcmp(status,"IN_LIBRARY"));
+    if(!status||!*status)return false;
+    return std::strcmp(status,"NOT_OWNED")!=0&&std::strcmp(status,"NONE")!=0&&std::strcmp(status,"UNKNOWN")!=0;
 }
 bool artworkUrl(const char* url) noexcept {
     static constexpr char prefix[]="https://img.nvidiagrid.net/apps/";
@@ -465,7 +466,7 @@ bool parseCatalog(const Response& r,CloudView& out,char* cursor,std::size_t capa
         pickArtwork(art,sizeof(art),obj(app,"images"),{"GAME_BOX_ART","KEY_ART","HERO_IMAGE","TV_BANNER"});
         pickArtwork(hero,sizeof(hero),obj(app,"images"),{"HERO_IMAGE","TV_BANNER","KEY_ART"});
         const cJSON* variant;cJSON_ArrayForEach(variant,obj(app,"variants")) {
-            if(parsed.count==60)break;
+            if(parsed.count==catalogMaxVariants)break;
             const bool owned=ownedLibraryStatus(str(obj(obj(variant,"gfn"),"library"),"status"));
             if(ownedOnly&&!owned)continue;
             auto& game=parsed.games[parsed.count];
@@ -493,12 +494,13 @@ void Cloud::clearSession() noexcept {
 void Cloud::reset() noexcept {
     clearSession();remote_={};remoteCount_=0;conflictUntil_=currentNow_=0;recoveryBlocked_=false;
     secureErase(remoteIds_,sizeof(remoteIds_));
-    const unsigned revision=view_.revision,libraryRevision=library_.revision;
-    view_={};library_={};view_.revision=revision;library_.revision=libraryRevision;
+    const unsigned revision=view_.revision,libraryRevision=library_.revision,searchRevision=searchView_.revision;
+    view_={};library_={};searchView_={};view_.revision=revision;library_.revision=libraryRevision;searchView_.revision=searchRevision;
     base_[0]=allocationBase_[0]=vpc_[0]=search_[0]=0;
     network_={};secureErase(regionOrigins_,sizeof(regionOrigins_));
     for(auto& cursor:browseCursors_)cursor[0]=0;
     for(auto& cursor:libraryCursors_)cursor[0]=0;
+    for(auto& cursor:searchCursors_)cursor[0]=0;
 }
 bool Cloud::selectRegion(const char* name) noexcept {
     if(!validRegionName(name)||*session_.id||view_.state==CloudState::starting||view_.state==CloudState::queued||view_.state==CloudState::ready)return false;
@@ -594,19 +596,28 @@ bool Cloud::allocationEndpoint(const char* jwt,const char* device,CloudView& tar
     cloudControlOrigin(allocationBase_,network_.endpoint,sizeof(network_.endpoint));
     return true;
 }
-void Cloud::load(const char* jwt,const char* device,const char* search,bool next) noexcept {
+void Cloud::load(const char* jwt,const char* device,const char* query,bool next) noexcept {
     if(*session_.id){fail("Stop the active session before browsing");return;}
+    if(query&&*query){search(jwt,device,query);return;}
     if(next){if(view_.hasNext)loadPage(CatalogSource::browse,view_.page+1,jwt,device);return;}
-    if(!copy(search_,search)){fail("Search text too long");return;}
     for(unsigned i=1;i<catalogMaxPages;++i)browseCursors_[i][0]=0;
     const Game current=view_.current;
     const unsigned revision=view_.revision;
     view_={};view_.current=current;view_.revision=revision;
     loadPage(CatalogSource::browse,0,jwt,device);
 }
+void Cloud::search(const char* jwt,const char* device,const char* query) noexcept {
+    if(*session_.id){fail("Stop the active session before browsing");return;}
+    if(!copy(search_,query?query:"")){searchView_.state=CloudState::failed;copy(searchView_.message,"Search text too long");return;}
+    for(unsigned i=1;i<catalogMaxPages;++i)searchCursors_[i][0]=0;
+    const unsigned revision=searchView_.revision;
+    searchView_={};searchView_.revision=revision;
+    if(!*search_)return;
+    loadPage(CatalogSource::search,0,jwt,device);
+}
 void Cloud::loadPage(CatalogSource source,unsigned page,const char* jwt,const char* device,int direction) noexcept {
     const bool library=source==CatalogSource::library;
-    CloudView& target=library?library_:view_;
+    CloudView& target=library?library_:source==CatalogSource::search?searchView_:view_;
     for(unsigned step=0;fetchPage(source,page,jwt,device)&&library&&!target.count&&step<emptyPageSkips;++step) {
         if(direction<0&&page==0)direction=1;
         if(direction>0&&!target.hasNext)return;
@@ -614,20 +625,20 @@ void Cloud::loadPage(CatalogSource source,unsigned page,const char* jwt,const ch
     }
 }
 bool Cloud::fetchPage(CatalogSource source,unsigned page,const char* jwt,const char* device) noexcept {
-    const bool library=source==CatalogSource::library;
-    CloudView& target=library?library_:view_;
-    auto& cursors=library?libraryCursors_:browseCursors_;
+    const bool library=source==CatalogSource::library,searching=source==CatalogSource::search;
+    CloudView& target=library?library_:searching?searchView_:view_;
+    auto& cursors=library?libraryCursors_:searching?searchCursors_:browseCursors_;
     const auto failTarget=[&](const char* text){target.state=CloudState::failed;std::snprintf(target.message,sizeof(target.message),"%s",text);return false;};
-    if(*session_.id){if(!library)fail("Stop the active session before browsing");return false;}
+    if(*session_.id){if(!library&&!searching)fail("Stop the active session before browsing");return false;}
     if(page>=catalogMaxPages||(page>0&&!*cursors[page]))return failTarget("That catalog page is no longer available");
     target.state=CloudState::loading;
     if(!connect(jwt,device,target))return false;
     auto* root=cJSON_CreateObject();auto* vars=cJSON_AddObjectToObject(root,"variables");
     // NVIDIA rejects searchQuery when it is empty; browsing uses its own operation.
-    cJSON_AddStringToObject(root,"query",library?libraryQuery:*search_?searchQuery:browseQuery);
+    cJSON_AddStringToObject(root,"query",library?libraryQuery:searching&&*search_?searchQuery:browseQuery);
     cJSON_AddStringToObject(vars,"vpcId",vpc_);cJSON_AddStringToObject(vars,"locale","en_US");
     cJSON_AddNumberToObject(vars,"fetchCount",catalogPageSize);cJSON_AddStringToObject(vars,"cursor",cursors[page]);
-    if(!library&&*search_)cJSON_AddStringToObject(vars,"searchString",search_);
+    if(searching&&*search_)cJSON_AddStringToObject(vars,"searchString",search_);
     auto* filters=cJSON_AddObjectToObject(vars,"filters");
     if(library)cJSON_AddStringToObject(cJSON_AddObjectToObject(cJSON_AddObjectToObject(cJSON_AddObjectToObject(cJSON_AddObjectToObject(filters,"variants"),"gfn"),"library"),"status"),"notEquals","NOT_OWNED");
     char* body=cJSON_PrintUnformatted(root);cJSON_Delete(root);if(!body)return failTarget("Out of memory");
@@ -638,7 +649,7 @@ bool Cloud::fetchPage(CatalogSource source,unsigned page,const char* jwt,const c
     const Game current=target.current;
     const int queuePosition=target.queuePosition,setupStep=target.setupStep;
     if(!parseCatalog(r,target,next,sizeof(next),library)) {
-        char msg[128];std::snprintf(msg,sizeof(msg),"%s request failed (HTTP %ld)",library?"Library":"Catalog",r.status);
+        char msg[128];std::snprintf(msg,sizeof(msg),"%s request failed (HTTP %ld)",library?"Library":searching?"Search":"Catalog",r.status);
         return failTarget(msg);
     }
     target.revision=revision+1;target.page=page;target.current=current;
@@ -655,10 +666,13 @@ void Cloud::launch(const char* jwt,const char* device,std::uint64_t now,const St
     start(view_.games[view_.selected],jwt,device,now,settings,audioChannels);
 }
 void Cloud::launchEntry(CatalogSource source,unsigned index,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels) noexcept {
-    const CloudView& entries=source==CatalogSource::library?library_:view_;
+    const CloudView& entries=source==CatalogSource::library?library_:source==CatalogSource::search?searchView_:view_;
     if(entries.state!=CloudState::catalog||index>=entries.count)return;
     if(source==CatalogSource::browse)view_.selected=index;
     const Game game=entries.games[index];
+    start(game,jwt,device,now,settings,audioChannels);
+}
+void Cloud::launchGame(const Game& game,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels) noexcept {
     start(game,jwt,device,now,settings,audioChannels);
 }
 void Cloud::launchId(const char* appId,const char* store,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels) noexcept {
@@ -753,7 +767,8 @@ void Cloud::start(const Game& game,const char* jwt,const char* device,std::uint6
     cJSON_AddNumberToObject(req,"streamerVersion",1);cJSON_AddNumberToObject(req,"audioMode",2);cJSON_AddNumberToObject(req,"sdrHdrMode",settings.hdr()?1:0);cJSON_AddNumberToObject(req,"surroundAudioInfo",0);cJSON_AddNumberToObject(req,"remoteControllersBitmap",1);cJSON_AddNumberToObject(req,"enhancedStreamMode",1);cJSON_AddNumberToObject(req,"appLaunchMode",2);cJSON_AddNumberToObject(req,"clientTimezoneOffset",0);
     auto* features=cJSON_AddObjectToObject(req,"requestedStreamingFeatures");
     for(auto* key:{"reflex","cloudGsync","enabledL4S","trueHdr","fallbackToLogicalResolution","vsync"})cJSON_AddBoolToObject(features,key,false);
-    for(auto* key:{"mouseMovementFlags","supportedHidDevices","profile","chromaFormat","prefilterMode","prefilterSharpness","prefilterNoiseReduction","hudStreamingMode","hdrColorSpace"})cJSON_AddNumberToObject(features,key,0);
+    for(auto* key:{"mouseMovementFlags","supportedHidDevices","profile","chromaFormat","prefilterMode","prefilterSharpness","prefilterNoiseReduction","hudStreamingMode"})cJSON_AddNumberToObject(features,key,0);
+    cJSON_AddNumberToObject(features,"hdrColorSpace",settings.hdr()?4:0);
     cJSON_AddNumberToObject(features,"bitDepth",settings.tenBit()?1:0);cJSON_AddNullToObject(features,"hidDevices");cJSON_AddNumberToObject(features,"sdrColorSpace",2);cJSON_AddNumberToObject(features,"maxBitrateKbps",settings.bitrate_kbps);cJSON_AddNumberToObject(features,"codec",settings.codec()==VideoCodec::hevc?2:1);if(settings.network==NetworkPolicy::adaptive)cJSON_AddNumberToObject(features,"dynamicStreamingMode",3);cJSON_AddNumberToObject(features,"audioChannelCount",audioChannels);
     auto* dlss=cJSON_AddObjectToObject(features,"dlssOverrides");for(const char* key:{"srMode","srModel","rrModel","fgMode","fgModel"})cJSON_AddNumberToObject(dlss,key,0);cJSON_AddNumberToObject(dlss,"srScale",100);
     const bool surround=audioChannels>2;
@@ -943,6 +958,68 @@ RecoveryResult Cloud::recover(const char* jwt,const char* device,std::uint64_t n
     resumePending_=true;resumeDeadline_=now+90;resumePolls_=pollFailures_=unusableReadyPolls_=0;nextPoll_=now+1;
     recoveryBlocked_=false;view_.launchError=view_.sessionConflict=false;view_.queuePosition=view_.setupStep=-1;
     view_.state=CloudState::queued;copy(view_.message,"Cloud session resuming. Waiting for fresh server status...");return RecoveryResult::pending;
+}
+RecoveryResult Cloud::resumeRetained(const char* jwt,const char* device,std::uint64_t now,const char* sessionId,const char* controlBase,const StreamSettings& settings,unsigned audioChannels,const Game& game) noexcept {
+    currentNow_=now;
+    const auto failed=[&](const char* message){failLaunch(message);return RecoveryResult::failed;};
+    if(!sessionId||!safeId(sessionId)||std::strlen(sessionId)>=sizeof(session_.id)||!controlBase||!*controlBase||std::strlen(controlBase)>=sizeof(controlBase_))
+        return failed("Invalid retained cloud session");
+    if(trust_&&!trust_(context_,controlBase))return failed("Could not trust the retained session endpoint");
+    if(validateSettings(settings)!=SettingsError::none||(audioChannels!=2&&audioChannels!=6&&audioChannels!=8))
+        return failed("Invalid retained stream settings");
+    int existingApp=0;
+    if(!appId(game.id,existingApp))return failed("Retained game has an invalid launch ID");
+    char url[768];std::snprintf(url,sizeof(url),"%sv2/session/%s",controlBase,sessionId);
+    auto response=request_(context_,"GET",url,nullptr,jwt,device);
+    if(!response.error&&(response.status==404||response.status==410)) {
+        clearSession();recoveryBlocked_=false;view_.launchError=view_.sessionConflict=false;
+        view_.state=view_.count?CloudState::catalog:CloudState::idle;copy(view_.message,"Cloud session ended");
+        return RecoveryResult::none;
+    }
+    if(response.error||response.status<200||response.status>=300)return failed("Unable to reach your paused game session");
+    Json root(response);const auto* session=obj(root.p,"session");
+    if(number(obj(root.p,"requestStatus"),"statusCode")!=1||!cJSON_IsObject(session)||std::strcmp(str(session,"sessionId"),sessionId))
+        return failed("Retained session check returned invalid data");
+    const int status=sessionStatus(session);
+    if(status==7) {
+        clearSession();recoveryBlocked_=false;view_.launchError=view_.sessionConflict=false;
+        view_.state=view_.count?CloudState::catalog:CloudState::idle;copy(view_.message,"Cloud session ended");
+        return RecoveryResult::none;
+    }
+    if(status<1||status>6)return failed("The previous game session is no longer resumable");
+    clearSession();
+    copy(session_.id,sessionId);copy(controlBase_,controlBase);
+    session_.settings=settings;session_.audioChannels=audioChannels;
+    session_.recovered=true;session_.signalingReconnect=true;session_.classic=false;
+    allocationSettings_=settings;audioCapacity_=audioChannels;
+    view_.current=game;
+    (void)controlEndpoint(session,controlBase_,sizeof(controlBase_));
+    if(status>=2&&status<=5) {
+        char subSession[37];if(!newSubSession(subSession))return failed("Could not create resume identity");
+        const auto* request=obj(session,"sessionRequestData");
+        const int hdr=settings.hdr()?1:0;
+        auto* body=cJSON_CreateObject();cJSON_AddNumberToObject(body,"action",2);cJSON_AddStringToObject(body,"data","RESUME");cJSON_AddNullToObject(body,"metaData");cJSON_AddNullToObject(body,"adUpdates");
+        auto* data=cJSON_AddObjectToObject(body,"sessionRequestData");cJSON_AddNumberToObject(data,"appId",existingApp);cJSON_AddNumberToObject(data,"audioMode",2);cJSON_AddNumberToObject(data,"remoteControllersBitmap",1);cJSON_AddNumberToObject(data,"sdrHdrMode",hdr);
+        for(const char* key:{"networkTestSessionId","internalTitle","parentSessionId"})cJSON_AddNullToObject(data,key);
+        cJSON_AddItemToArray(cJSON_AddArrayToObject(data,"availableSupportedControllers"),cJSON_CreateNumber(2));cJSON_AddNumberToObject(data,"preferredController",2);
+        cJSON_AddStringToObject(data,"clientVersion","30.0");cJSON_AddStringToObject(data,"deviceHashId",device);cJSON_AddNumberToObject(data,"surroundAudioInfo",0);cJSON_AddNumberToObject(data,"clientTimezoneOffset",0);cJSON_AddStringToObject(data,"clientIdentification","GFN-PC");
+        cJSON_AddStringToObject(data,"clientPlatformName","browser");cJSON_AddNumberToObject(data,"streamerVersion",1);cJSON_AddBoolToObject(data,"secureRTSPSupported",false);
+        cJSON_AddStringToObject(data,"sdkVersion","1.0");cJSON_AddNumberToObject(data,"enhancedStreamMode",1);
+        for(const char* key:{"appLaunchMode","enablePersistingInGameSettings"})if(const auto* original=obj(request,key))cJSON_AddItemToObject(data,key,cJSON_Duplicate(original,true));
+        auto* entries=cJSON_AddArrayToObject(data,"metaData");const auto count=std::to_string(audioChannels);
+        const char* keys[]={"wssignaling","SubSessionId","surroundAudioInfo","GSStreamerType"};const char* values[]={"1",subSession,count.c_str(),"WebRTC"};
+        for(unsigned i=0;i<4;++i){auto* entry=cJSON_CreateObject();cJSON_AddStringToObject(entry,"key",keys[i]);cJSON_AddStringToObject(entry,"value",values[i]);cJSON_AddItemToArray(entries,entry);}
+        char* encoded=cJSON_PrintUnformatted(body);cJSON_Delete(body);if(!encoded)return failed("Out of memory resuming the session");
+        std::snprintf(url,sizeof(url),"%sv2/session/%s?keyboardLayout=%s&languageCode=en_US",controlBase_,session_.id,keyboardLayout_);
+        auto resumed=request_(context_,"PUT",url,encoded,jwt,device);cJSON_free(encoded);Json result(resumed);const auto* statusData=obj(result.p,"requestStatus");
+        const bool notPaused=number(statusData,"statusCode")==34||containsInsensitive(str(statusData,"statusDescription"),"SESSION_NOT_PAUSED");
+        if(resumed.error||resumed.status==401||resumed.status==403||(!notPaused&&(resumed.status<200||resumed.status>=300||number(statusData,"statusCode")!=1)))
+            return failed("Could not resume your paused game session");
+    }
+    resumePending_=true;resumeDeadline_=now+90;resumePolls_=pollFailures_=unusableReadyPolls_=0;nextPoll_=now;
+    recoveryBlocked_=false;view_.launchError=view_.sessionConflict=false;view_.queuePosition=view_.setupStep=-1;
+    view_.state=CloudState::queued;copy(view_.message,"Reconnecting to your game...");
+    return RecoveryResult::pending;
 }
 void Cloud::parseAds(const cJSON* sess) noexcept {
     bool required=false,known=false;

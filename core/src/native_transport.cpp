@@ -88,10 +88,10 @@ void NativeTransport::attach(classic::Environment& env) {
     env.sink.context=this;
     env.sink.start=[](void* p,bool hevc,bool hdr,unsigned w,unsigned h,unsigned fps) {
         auto& t=self(p);auto& s=t.settings_;
-        if(hdr||w>unsigned(s.width)||h>unsigned(s.height)||fps>unsigned(s.fps)||
+        if((hdr&&(!s.hdr()||!hevc))||w>unsigned(s.width)||h>unsigned(s.height)||fps>unsigned(s.fps)||
            (!hevc&&(h>1080||fps>60)))return false;
         s.width=w;s.height=h;s.fps=fps;
-        s.mode=hevc?VideoMode::hevcMain10SdrHardware:VideoMode::h264Hardware;
+        s.mode=hevc?(hdr?VideoMode::hevcMain10HdrHardware:VideoMode::hevcMain10SdrHardware):VideoMode::h264Hardware;
         t.started_=t.media_.start(s,2);
         return t.started_;
     };
@@ -101,6 +101,7 @@ void NativeTransport::attach(classic::Environment& env) {
         s.decoded=m.frames;s.presented=m.presented;s.idr=m.idrFrames;s.error=m.decodeError;
         s.width=m.decodedWidth;s.height=m.decodedHeight;s.queueDrops=m.queueDrops;s.queueDepth=m.queueDepth();
         s.recoveryResets=m.recoveryResets;s.dropped=m.queueDrops+m.corruptFrames;
+        s.hdr=m.presented?(m.actualHdr.load()?1:0):-1;
         s.audioPackets=m.audioPackets;s.audioErrors=m.audioErrors;s.audioSamples=m.audioSamples;
         s.audioUnderruns=m.audioUnderruns;s.audioConcealed=m.audioConcealed;s.audioChannels=m.audioChannels;
         s.audioQueue=m.audioQueueFrames;

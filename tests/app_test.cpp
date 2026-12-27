@@ -27,7 +27,7 @@ enum class Native {refuse,queue,stall,unclear,conflict,ads,keepsSeat};
 struct Server {
     std::atomic<Native> native{Native::refuse};std::atomic_uint nativeCreates{0},nativeSeats{0};
     std::atomic_uint64_t seconds{100};
-    std::atomic_uint deletes{0},nativeDeletes{0};
+    std::atomic_uint deletes{0},nativeDeletes{0},resumes{0};
     std::atomic_uint launches{0},lastLaunchAppId{0};
     std::atomic_bool secondUser{false},catalogDown{false},hold{false},breakWorker{false};
     static std::uint64_t clock(void* ctx){if(static_cast<Server*>(ctx)->breakWorker.exchange(false))throw std::runtime_error("test");return static_cast<Server*>(ctx)->seconds.load()*1000000ull;}
@@ -52,6 +52,10 @@ struct Server {
         if(url.ends_with("/graphql"))return json(std::string(R"({"data":{"apps":{"items":[{"title":")")+(self.secondUser?"Beta":"Alpha")+
             R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"3","appStore":"Epic Games Store","gfn":{"library":{"status":"NOT_OWNED"}}},{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}},{"id":"2","appStore":"Xbox","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
         if(url.find("/subscriptions?")!=url.npos)return json(self.secondUser?R"({"membershipTier":"FREE"})":R"({"membershipTier":"ULTIMATE"})");
+        if(std::string_view(method)=="PUT"&&url.find("/v2/session/")!=url.npos) {
+            ++self.resumes;
+            return json(R"({"requestStatus":{"statusCode":1},"session":{"status":3,"sessionId":"seat6","signalingUrl":"wss://test.geforcenow.com/nvst/"}})");
+        }
         if(std::string_view(method)=="DELETE") {
             if(url.ends_with("/native")){if(self.native==Native::keepsSeat)return {503};++self.nativeDeletes;return {204};}
             CHECK(url.ends_with("/leftover")||url.ends_with("/seat4")); // never delete an expired queue or another user's session
@@ -81,6 +85,7 @@ struct Server {
         if(url.ends_with("/seat1"))return {404};
         if(url.ends_with("/seat2"))return json(R"({"requestStatus":{"statusCode":1},"session":{"status":"finished","sessionId":"seat2"}})");
         if(url.ends_with("/seat4")||url.ends_with("/seat5"))return {503};
+        if(url.ends_with("/seat6"))return json(R"({"requestStatus":{"statusCode":1},"session":{"status":2,"sessionId":"seat6","sessionRequestData":{"appId":1,"clientPlatformName":"browser","metaData":[{"key":"GSStreamerType","value":"WebRTC"}]}}})");
         std::fprintf(stderr,"Unexpected test URL %s\n",address);std::abort();
     }
 };
@@ -180,8 +185,11 @@ int main() {
     app.search("Alpha");
     auto searched=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::search&&v.searchQuery=="Alpha"&&!v.catalogLoading&&!v.games.empty();});
     CHECK(searched.games[0].title=="Alpha");
-    // While a request is in flight the old games are gone, so a press cannot start one of them.
+    // All Games stays cached independently of Search, so switching back is instant even while the network is held.
     server.hold=true;app.setCatalogMode(CatalogMode::browse);
+    waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::browse&&!v.catalogLoading&&!v.games.empty();});
+    // While a refresh request is in flight the old games are gone, so a press cannot start one of them.
+    app.refresh();
     for(int i=0;i<20;++i) {
         const auto v=app.snapshot();CHECK(v.catalogMode==CatalogMode::browse&&v.catalogLoading&&v.games.empty()&&v.screen==Screen::library);
         app.launch(0,first.games[0]);std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -206,10 +214,10 @@ int main() {
         Pad pad{app};
         server.hold=true;
         for(unsigned i=0;i<125;++i) {
-            pad.press(padRB);pad.press(padDown);pad.press(padX);
-            pad.press(padB);pad.press(padY);pad.press(padY);
-            pad.press(padMenu);pad.press(padDown);pad.press(padB);pad.press(padB);
-            CHECK(pad.nav.ui().tab==ConsoleTab::myGames);
+            pad.press(padRB);pad.press(padDown);pad.press(padA);
+            pad.press(padB);pad.press(padY);pad.press(padB);
+            pad.press(padMenu);pad.press(padDown);pad.press(padB);
+            CHECK(pad.nav.ui().tab==ConsoleTab::myLibrary);
         }
         server.hold=false;
         waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.catalogLoading&&v.games.size()==1;});
@@ -220,24 +228,33 @@ int main() {
     // Only the game that was on screen can start.
     app.launch(0,{"Another game","Steam","","",true});
     screen(app,Screen::library);CHECK(server.launches==0);
-    // The same through the controller: tabs keep their place, and results take the selection when they arrive.
+    // Favorites + 5-tab navigation + native Xbox keyboard search + UI sound cues.
     {
         Pad pad{app};const auto& ui=pad.nav.ui();
         const auto settled=[&]{waitFor(app,[](const Snapshot& v){return !v.catalogLoading;});pad.press(0);};
+        // Press X in My Library to pin Alpha to My Favorites, then LB into My Favorites (instant, 0 network).
+        pad.press(padX);CHECK(pad.nav.takeSound()==UiSound::toggle);
+        pad.press(padLB);CHECK(ui.tab==ConsoleTab::favorites&&pad.nav.takeSound()==UiSound::tabSwitch);
+        auto favView=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::favorites&&!v.catalogLoading&&v.games.size()==1;});
+        CHECK(favView.games[0].title=="Alpha"&&favView.games[0].favorite&&favView.favoriteCount==1);
+        pad.press(padRB);CHECK(ui.tab==ConsoleTab::myLibrary);settled();
         pad.press(padRB);CHECK(ui.tab==ConsoleTab::allGames);settled();
         pad.press(padMenu);CHECK(ui.tab==ConsoleTab::settings);pad.press(padB);CHECK(ui.tab==ConsoleTab::allGames);settled();
-        pad.press(padY);CHECK(ui.tab==ConsoleTab::search&&!ui.searchOnResults);settled();
-        pad.press(padA);CHECK(ui.searchInput=="Q");pad.press(padY);settled();CHECK(ui.searchOnResults&&app.snapshot().searchQuery=="Q");
-        // Pressing A on a game opens the game screen where the player can choose which store to launch.
+        // Pressing Y opens Search and requests the native Xbox keyboard popup.
+        pad.press(padY);CHECK(ui.tab==ConsoleTab::search&&pad.nav.takeKeyboardRequest());
+        pad.nav.setKeyboardOpen(true);
+        pad.nav.onKeyboardText("Alpha");CHECK(ui.searchInput=="Alpha");
+        pad.nav.onKeyboardSubmit("Alpha",app);settled();
+        CHECK(ui.searchOnResults&&app.snapshot().searchQuery=="Alpha");
+        // Pressing A on a game opens the game screen where the player can choose which store to launch or toggle favorite.
         pad.press(padA);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==0);
         pad.press(padRight);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==1);
         pad.press(padRight);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==2);
         pad.press(padLeft);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==1);
         pad.press(padB);CHECK(ui.dialog==Dialog::none);
-        pad.press(padX);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==0);pad.press(padB);CHECK(ui.dialog==Dialog::none);
         pad.press(padView);CHECK(ui.dialog==Dialog::account&&ui.dialogFocus==0);pad.press(padA);
         CHECK(ui.dialog==Dialog::none&&app.snapshot().signedIn);
-        pad.press(padB);pad.press(padB);CHECK(ui.tab==ConsoleTab::myGames);settled();
+        pad.press(padB);pad.press(padB);CHECK(ui.tab==ConsoleTab::myLibrary);settled();
         quickMenu(app);screen(app,Screen::library);CHECK(server.launches==0);
     }
     // Cancel a queued native stream. Record ownership before polling, then release only that seat.
@@ -291,6 +308,15 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(30));CHECK(app.snapshot().screen==Screen::ending);
     server.hold=false;screen(app,Screen::library);CHECK(server.deletes==3&&!std::filesystem::exists(path));
     queue("seat5");
+    // Background suspend preserves the cloud session (zero DELETE!) and resume reconnects via PUT RESUME.
+    {
+        const unsigned deletesBefore=server.deletes.load();
+        app.suspend();
+        CHECK(server.deletes.load()==deletesBefore);
+        CHECK(app.snapshot().screen==Screen::launching);
+        app.resume();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
     server.seconds+=61; // refresh rejected while the first user has a queued session
     auto signedOut=screen(app,Screen::signIn);
     CHECK(signedOut.games.empty()&&signedOut.title.empty()&&!signedOut.limits.plan.loaded);

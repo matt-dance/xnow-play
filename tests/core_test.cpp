@@ -251,15 +251,30 @@ void preferences(const std::string& root) {
     p.height=2160;CHECK(unavailable(p,sixty));constrain(p,sixty);CHECK(p.engine==EngineChoice::automatic);p.height=1440;
     // Distinct modes must never combine into a fictional 4K120 capability.
     Limits tv=sixty;
-    const display::Mode uhd{3840,2160,59.94},fast{1920,1080,120},both{3840,2160,119.88};
+    const display::Mode uhd{3840,2160,59.94,true,false},fast{1920,1080,120},both{3840,2160,119.88,true,true};
     display::observe(tv.device,uhd,true);display::observe(tv.device,fast);
-    CHECK(tv.device.outputHz==60&&tv.device.display4k&&tv.device.display120&&!tv.device.display4k120);
+    CHECK(tv.device.outputHz==60&&tv.device.display4k&&tv.device.display120&&!tv.device.display4k120&&tv.device.displayHdr&&!tv.device.outputHdr);
+    CHECK(usesHdr(first,tv.device)&&usesHevc(first,tv.device)&&streamSettings(first,tv.device).hdr());
+    CHECK(!usesHdr(first,sixty.device)&&!streamSettings(first,sixty.device).hdr());
+    {
+        // HDR: Automatic / On / Off and H.264 interaction.
+        Preferences h=first;
+        change(h,Setting::hdr,1,tv,{});CHECK(h.hdr==HdrChoice::on&&usesHdr(h,sixty.device)&&streamSettings(h,sixty.device).hdr());
+        change(h,Setting::hdr,1,tv,{});CHECK(h.hdr==HdrChoice::off&&!usesHdr(h,tv.device)&&!streamSettings(h,tv.device).hdr());
+        change(h,Setting::hdr,1,tv,{});CHECK(h.hdr==HdrChoice::automatic&&usesHdr(h,tv.device));
+        h.codec=CodecChoice::h264;h.hdr=HdrChoice::automatic;
+        CHECK(!usesHdr(h,tv.device)&&!unavailable(h,tv));
+        change(h,Setting::hdr,1,tv,{});CHECK(h.hdr==HdrChoice::on&&h.codec==CodecChoice::automatic);
+        change(h,Setting::codec,1,tv,{});CHECK(h.codec==CodecChoice::h264&&h.hdr==HdrChoice::off);
+        h.hdr=HdrChoice::on;CHECK(unavailable(h,tv)!=nullptr);constrain(h,tv);CHECK(h.codec==CodecChoice::automatic&&!unavailable(h,tv));
+    }
     const auto quality=presetFor(Preset::best,tv,first);
     CHECK(quality.height==2160&&quality.fps==60&&quality.mbps==75);
     CHECK(display::rank(uhd,120,2160)>display::rank(fast,120,2160)&&display::rank(fast,120,1440)>display::rank(uhd,120,1440));
     CHECK(display::rank(both,120,2160)>display::rank(uhd,120,2160));
+    CHECK(display::rank(uhd,60,1080,true)>0&&display::rank(fast,60,1080,true)<0);
     display::observe(tv.device,both,true);
-    CHECK(tv.device.outputHz==120&&tv.device.display4k120);
+    CHECK(tv.device.outputHz==120&&tv.device.display4k120&&tv.device.outputHdr);
     const auto native=presetFor(Preset::best,tv,first);
     CHECK(native.height==2160&&native.fps==120&&native.mbps==100);
     const Limits restricted{tv.device,profile({{3840,2160,60},{2560,1440,120}})};
@@ -270,18 +285,19 @@ void preferences(const std::string& root) {
     const Limits mixed{{Console::seriesX,true},profile({{2560,1440,60},{1920,1080,120}})};
     p=first;p.height=1440;change(p,Setting::frameRate,1,mixed,{});CHECK(p.fps==120&&p.height==1080);
     change(p,Setting::resolution,1,mixed,{});CHECK(p.height==1440&&p.fps==60);
+    const Limits hdrTv=tv;
     // Every reachable combination can be requested, on every console, display and plan.
-    for(const auto* limits:{&s,&x,&sixty,&basic,&mixed,&restricted})for(unsigned seed=1;seed<4000;++seed) {
+    for(const auto* limits:{&s,&x,&sixty,&basic,&mixed,&restricted,&hdrTv})for(unsigned seed=1;seed<4000;++seed) {
         static Preferences walk;if(seed==1){walk=first;constrain(walk,*limits);}
         const unsigned r=seed*2654435761u;change(walk,static_cast<Setting>((r>>8)%static_cast<unsigned>(Setting::count)),(r>>20)&1?1:-1,*limits,{{"France 1",9}});
-        CHECK(!unavailable(walk,*limits)&&validateSettings(streamSettings(walk))==SettingsError::none);
+        CHECK(!unavailable(walk,*limits)&&validateSettings(streamSettings(walk,limits->device))==SettingsError::none);
     }
     const std::vector<Region> regions{{"France 1",9},{"US West",0}};
     p=first;change(p,Setting::region,1,s,regions);CHECK(p.region=="France 1");change(p,Setting::region,-1,s,regions);CHECK(p.region.empty());
     change(p,Setting::region,-1,s,regions);CHECK(p.region=="US West");
     CHECK(settingRows(p,s,regions).size()==static_cast<std::size_t>(Setting::count));
     CHECK(settingHelp(Setting::bitrate,first,s).find("13.5 GB")!=std::string::npos);
-    const auto path=root+"/settings.txt";p.height=1440;p.fps=120;p.mbps=75;p.deadzone=4;p.vibration=false;p.sync=SyncMode::vrr;p.engine=EngineChoice::webrtc;
+    const auto path=root+"/settings.txt";p.height=1440;p.fps=120;p.mbps=75;p.hdr=HdrChoice::on;p.deadzone=4;p.vibration=false;p.sync=SyncMode::vrr;p.engine=EngineChoice::webrtc;
     CHECK(first.sync==SyncMode::vsync);
     {
         Preferences t=first;
@@ -303,7 +319,7 @@ void preferences(const std::string& root) {
     // Legacy tearing=1 preference migrates cleanly to SyncMode::vrr.
     { std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("tearing=1\n",f);std::fclose(f); }
     CHECK(loadPreferences(path.c_str(),x).sync==SyncMode::vrr&&loadPreferences(path.c_str(),x).engine==EngineChoice::automatic);
-    std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("height=99999\nfps=-3\nmbps=junk\ncodec=9\nengine=7\nregion=../../x\nnonsense\n",f);std::fclose(f);
+    std::FILE* f=std::fopen(path.c_str(),"wb");std::fputs("height=99999\nfps=-3\nmbps=junk\ncodec=9\nhdr=9\nengine=7\nregion=../../x\nnonsense\n",f);std::fclose(f);
     CHECK(loadPreferences(path.c_str(),x)==first);
     std::remove(path.c_str());CHECK(loadPreferences(path.c_str(),x)==first);
 }

@@ -84,21 +84,21 @@ Snapshot library() {
     const char* stores[]={"Xbox","Steam","Epic Games Store","GOG","Ubisoft Connect","Battle.net"};
     for(unsigned i=0;i<std::size(names);++i) {
         const auto id=std::to_string(i);
-        LibraryItem item{names[i],stores[i%6],"art"+id,i==5?"":"hero"+id,i%3==0,{}};
+        LibraryItem item{names[i],stores[i%6],"art"+id,i==5?"":"hero"+id,i%3==0,i==0||i==3||i==6,{}};
         if(i==0) { // Starfield: owned on Xbox and Steam
             item.owned=true;item.store="Xbox";
-            item.stores={{0,"Xbox",true},{1,"Steam",true}};
+            item.stores={{0,"100","Xbox",true,true},{1,"101","Steam",true,true}};
         } else if(i==3) { // The Witcher 3: multi-store (Xbox, Steam, GOG owned + Epic)
             item.owned=true;item.store="Xbox";
-            item.stores={{10,"Xbox",true},{11,"Steam",true},{12,"GOG",true},{13,"Epic Games Store",false}};
+            item.stores={{10,"110","Xbox",true,true},{11,"111","Steam",true,true},{12,"112","GOG",true,true},{13,"113","Epic Games Store",false,false}};
         } else if(i==2) { // Cyberpunk 2077: multi-store not owned
             item.owned=false;item.store="Steam";
-            item.stores={{20,"Steam",false},{21,"GOG",false},{22,"Epic Games Store",false}};
+            item.stores={{20,"120","Steam",false,false},{21,"121","GOG",false,false},{22,"122","Epic Games Store",false,false}};
         } else if(i==6) { // Hades II: owned on Steam + Epic
             item.owned=true;item.store="Steam";
-            item.stores={{30,"Steam",true},{31,"Epic Games Store",true}};
+            item.stores={{30,"130","Steam",true,true},{31,"131","Epic Games Store",true,true}};
         } else {
-            item.stores={{i,item.store,item.owned}};
+            item.stores={{i,std::to_string(200+i),item.store,item.owned,false}};
         }
         v.games.push_back(std::move(item));
     }
@@ -111,7 +111,7 @@ void browse(Canvas& c) {
     const auto cover=c.art(1,false),hero=c.art(2,true);
     for(unsigned i=0;i<192;++i) {
         auto v=library();UiState ui;
-        ui.tab=static_cast<ConsoleTab>((i/12)%4);ui.selected=(i*7)%24;
+        ui.tab=static_cast<ConsoleTab>((i/12)%static_cast<unsigned>(ConsoleTab::count));ui.selected=(i*7)%24;
         ui.searchOnResults=i%3!=0;ui.settingRow=i%static_cast<unsigned>(Setting::count);
         v.page=i/48;
         if(i%12==0){v.catalogLoading=true;v.games.clear();}
@@ -131,7 +131,9 @@ void all(Canvas& c) {
     browse(c);
     UiState ui;const auto home=library();
     c.shot("01-my-games",home,ui);ui.selected=17;c.shot("02-my-games-lower-row",home,ui);
-    ui.tab=ConsoleTab::allGames;ui.selected=3;auto browse=home;browse.catalogMode=CatalogMode::browse;c.shot("03-all-games",browse,ui);c.shot("04-no-artwork",browse,ui,false);
+    auto favs=home;favs.catalogMode=CatalogMode::favorites;favs.games={home.games[0],home.games[3],home.games[6]};
+    ui={};ui.tab=ConsoleTab::favorites;c.shot("01b-my-favorites",favs,ui);
+    ui={};ui.tab=ConsoleTab::allGames;ui.selected=3;auto browse=home;browse.catalogMode=CatalogMode::browse;c.shot("03-all-games",browse,ui);c.shot("04-no-artwork",browse,ui,false);
     // Give the header a long region name and show both page triggers in the footer.
     auto middle=browse;middle.page=11;middle.regions={{"US Mountain Northwest",123}};
     std::snprintf(middle.limits.plan.tier,sizeof(middle.limits.plan.tier),"PERFORMANCE");
@@ -140,14 +142,14 @@ void all(Canvas& c) {
     ui={};auto v=home;v.games.clear();v.hasNext=false;v.catalogLoading=true;c.shot("07-loading-list",v,ui);
     v.catalogLoading=false;c.shot("08-empty-library",v,ui);v.catalogFailed=true;v.message="GeForce NOW did not answer. Check your connection";c.shot("09-list-failed",v,ui);
     ui.tab=ConsoleTab::search;v.catalogFailed=false;c.shot("10-search",v,ui);
-    v=home;v.catalogMode=CatalogMode::search;v.searchQuery="WITCHER";ui.searchInput="WITCHER";ui.keyRow=3;ui.keyCol=9;c.shot("11-search-results",v,ui);
-    ui.searchOnResults=true;ui.selected=9;c.shot("12-search-browse",v,ui);
+    v=home;v.catalogMode=CatalogMode::search;v.searchQuery="WITCHER";ui.searchInput="WITCHER";ui.keyboardOpen=true;c.shot("11-search-results",v,ui);
+    ui.keyboardOpen=false;ui.searchOnResults=true;ui.selected=9;c.shot("12-search-browse",v,ui);
     v.games.clear();ui.searchOnResults=false;v.hasNext=false;c.shot("13-search-nothing",v,ui);
     ui={};ui.tab=ConsoleTab::settings;c.shot("14-settings",home,ui);ui.settingRow=static_cast<unsigned>(Setting::engine);c.shot("14b-settings-connection",home,ui);ui.settingRow=static_cast<unsigned>(Setting::sync);c.shot("15-settings-sync",home,ui);
     v=home;v.limits.device.display120=v.limits.device.vrr=false;v.preferences.sync=SyncMode::vsync;v.preferences.fps=60;v.regions.clear();v.measuring=true;ui.settingRow=static_cast<unsigned>(Setting::vibration);c.shot("16-settings-60hz",v,ui);
-    auto fourK=home;fourK.limits.device={Console::seriesX,true,true,true,true,3840,2160,120};
+    auto fourK=home;fourK.limits.device={Console::seriesX,true,true,true,true,3840,2160,120,true,false};
     fourK.preferences=presetFor(Preset::best,fourK.limits,{});
-    ui.settingRow=1;c.shot("16b-settings-4k",fourK,ui);
+    ui.settingRow=static_cast<unsigned>(Setting::hdr);c.shot("16b-settings-4k",fourK,ui);
     ui={};v={};v.screen=Screen::signIn;v.message="Sign in to play your games.";c.shot("17-sign-in",v,ui);
     v.code="ABCD1234";v.url="https://nvidia.com/activate";v.qrUrl="https://login.nvidia.com/activate?code=ABCD1234";v.expiresIn=583;v.canSignOut=true;c.shot("18-sign-in-code",v,ui);
     v=home;v.screen=Screen::loading;v.games.clear();v.message="Loading your library...";c.shot("19-loading",v,ui);
@@ -155,7 +157,7 @@ void all(Canvas& c) {
     v.title="Starfield";v.queuePosition=-1;v.message="Starting...";c.shot("21-launching",v,ui);
     v.screen=Screen::error;v.message="Your plan's queue plays ads, which this app cannot show. Start the game in the official GeForce NOW app instead";c.shot("22-error",v,ui);
     v.screen=Screen::streaming;v.games.clear();v.inputReady=true;v.shownFps=119;v.rttMs=23;v.receivedMbps=61.4;v.queueUs=900;v.decodeUs=4100;v.renderUs=2300;
-    v.limits.device=fourK.limits.device;v.streamHeight=2160;v.streamFps=120;
+    v.limits.device=fourK.limits.device;v.limits.device.outputHdr=true;v.streamHeight=2160;v.streamFps=120;v.streamHdr=true;v.hdrActive=true;
     v.preferences.stats=true;c.shot("23-statistics",v,ui);ui.quickMenu=true;c.shot("24-quick-menu",v,ui);ui.quickRow=2;v.preferences.sync=SyncMode::vrr;c.shot("25-quick-menu-sync",v,ui);
     ui.dialog=Dialog::endGame;c.shot("26-end-game",v,ui);ui={};ui.exitHold=.6f;v.preferences.stats=false;c.shot("27-hold-to-end",v,ui);
     ui={};v.inputReady=false;c.shot("28-connecting-controller",v,ui);

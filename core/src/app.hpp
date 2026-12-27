@@ -17,16 +17,19 @@
 #include <vector>
 namespace opennow {
 enum class Screen { starting, signIn, loading, library, launching, streaming, ending, error };
-enum class CatalogMode { library, browse, search };
+enum class CatalogMode { favorites, library, browse, search };
 struct StoreVariant {
     unsigned catalogIndex=0;
+    std::string id;
     std::string store;
     bool owned=false;
+    bool supportsPersistence=false;
     bool operator==(const StoreVariant&) const=default;
 };
 struct LibraryItem {
     std::string title,store,art,hero;
     bool owned=false;
+    bool favorite=false;
     std::vector<StoreVariant> stores;
     bool operator==(const LibraryItem&) const=default;
 };
@@ -39,7 +42,8 @@ struct Snapshot {
     std::string searchQuery;
     bool catalogLoading=false;           // set from the request, so old games can never be picked for new ones
     bool catalogFailed=false;            // message says why; refresh() tries again
-    std::vector<LibraryItem> games;      // library / browse / search; empty while loading or streaming
+    std::vector<LibraryItem> games;      // favorites / library / browse / search; empty while loading or streaming
+    unsigned favoriteCount=0;
     unsigned page=0;bool hasNext=false;
     std::string title;                   // launching, streaming
     int queuePosition=-1;
@@ -48,6 +52,7 @@ struct Snapshot {
     double receivedMbps=-1;
     unsigned queueUs=0,decodeUs=0,renderUs=0;
     int streamHeight=0,streamFps=0;      // what NVIDIA accepted
+    bool streamHdr=false,hdrActive=false;
     bool inputReady=false,signedIn=false,canSignOut=false;
     Preferences preferences;Limits limits;    // the plan inside limits is empty until NVIDIA reports it
     std::vector<Region> regions;bool measuring=false;
@@ -70,13 +75,19 @@ public:
     void signIn();
     void signOut();
     void launch(unsigned index,const LibraryItem& expected,unsigned storeIndex=0); // ignored unless the catalog still has it there
+    void toggleFavorite(const LibraryItem&);
     void page(int direction);
     void setCatalogMode(CatalogMode);
     void search(const std::string& query);
     void refresh();
     void setPreferences(const Preferences&); // saved at once; picture settings apply to the next game
+    void setDevice(const Device&);         // updates live HDMI/HDR capabilities from the front end
     void measureRegions();               // refreshes the data centers and their delay, up to 12 seconds
     void back();                         // leave the queue, the stream or an error
+    // Pauses local media/sockets for OS background suspend WITHOUT ending the cloud game session.
+    void suspend();
+    // Resumes the worker and reconnects automatically if a cloud game was running before suspend.
+    void resume();
     void input(const GamepadState&) noexcept;
     std::optional<Rumble> takeRumble();
     Media& media() noexcept;

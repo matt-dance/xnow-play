@@ -18,11 +18,12 @@ struct AVFrame;class VideoDecoder;
 // UI thread only.
 class Renderer {
 public:
-    struct DrawResult { bool freshFrame=false; std::uint64_t decodedAtUs=0; };
+    struct DrawResult { bool freshFrame=false,hdr=false; std::uint64_t decodedAtUs=0; };
     Renderer();
     ~Renderer();
     void attach(IUnknown* coreWindow,unsigned width,unsigned height);
     void resize(unsigned width,unsigned height);
+    void notifyDisplayChanged() noexcept {hdrRetry_=true;}
     const winrt::com_ptr<ID3D11Device>& device() const noexcept {return device_;}
     bool tearingSupported() const noexcept {return tearingSupported_;}
     // Shows the newest video picture, the interface or both. Says whether the video picture was a new one.
@@ -34,6 +35,10 @@ public:
     bool deviceLost() const noexcept {return device_->GetDeviceRemovedReason()!=S_OK;}
 private:
     DrawResult drawVideo(VideoDecoder&,bool& fullViewport);
+    void setHdrOutput(bool enable);
+    void applyHdrMetadata(const AVFrame*);
+    void ensureOverlay();
+    void compositeOverlay();
     void bindTargets();
     void clearSrvCache() noexcept;
     void updateArt(const opennow::Snapshot&,const UiState&);
@@ -44,9 +49,13 @@ private:
     };
     winrt::com_ptr<ID3D11Device> device_;winrt::com_ptr<ID3D11DeviceContext> context_;
     winrt::com_ptr<IDXGISwapChain1> swapChain_;winrt::com_ptr<ID3D11RenderTargetView> target_;
-    HANDLE frameWaitable_=nullptr;bool tearingSupported_=false;
-    winrt::com_ptr<ID3D11VertexShader> vertex_;winrt::com_ptr<ID3D11PixelShader> pixel_;
+    HANDLE frameWaitable_=nullptr;bool tearingSupported_=false,hdrOutput_=false,hdrRetry_=true,hasHdrMeta_=false;
+    DXGI_HDR_METADATA_HDR10 lastHdrMeta_{};
+    winrt::com_ptr<ID3D11VertexShader> vertex_,overlayVs_;winrt::com_ptr<ID3D11PixelShader> pixel_,overlayPs_;
     winrt::com_ptr<ID3D11Buffer> constants_;winrt::com_ptr<ID3D11SamplerState> sampler_;
+    winrt::com_ptr<ID3D11BlendState> overlayBlend_;
+    winrt::com_ptr<ID3D11Texture2D> overlayTex_;winrt::com_ptr<ID3D11ShaderResourceView> overlaySrv_;
+    winrt::com_ptr<ID2D1Bitmap1> overlayCanvas_;
     ConstantsKey constantsKey_{};
     ID3D11Texture2D* srvTexture_=nullptr;
     std::vector<std::pair<winrt::com_ptr<ID3D11ShaderResourceView>,winrt::com_ptr<ID3D11ShaderResourceView>>> srvCache_;

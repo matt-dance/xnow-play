@@ -7,4 +7,4 @@ struct DisplaySize { std::uint32_t width=1920,height=1080; };
 opennow::Device detectDevice();
 void refreshDisplay(opennow::Device&);
 DisplaySize displaySize(const opennow::Device&);
-void matchDisplay(int fps,int height); // (0,0) restores the user's mode
+void matchDisplay(int fps,int height,bool hdr=false); // (0,0,false) restores the user's mode

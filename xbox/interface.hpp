@@ -43,7 +43,7 @@ private:
     struct Hint {std::vector<Glyph> glyphs;std::string label;};
     struct Art {winrt::com_ptr<ID2D1Bitmap1> bitmap;std::uint64_t added=0,used=0;};
     struct Overlay {
-        bool stats=false,savedStats=false,connecting=false,quick=false;unsigned row=0;Dialog dialog=Dialog::none;unsigned focus=0;int hold=0;
+        bool stats=false,savedStats=false,connecting=false,quick=false,hdr=false;unsigned row=0;Dialog dialog=Dialog::none;unsigned focus=0;int hold=0;
         int fps=0,rtt=0,mbps=0;opennow::SyncMode sync{};
         bool operator==(const Overlay&) const=default;
     };
@@ -60,6 +60,7 @@ private:
     void circle(float x,float y,float radius,Color);
     void line(float x1,float y1,float x2,float y2,float thickness,Color);
     void chevron(float x,float y,int direction,Color);
+    void star(float x,float y,float radius,Color,bool filled=true);
     void tabIcon(ConsoleTab,float x,float y,Color);
     void focusRing(Box,float radius);
     void text(std::string_view,Box,const Font&,Color,Align=Align::left);
@@ -114,7 +115,7 @@ private:
     D2D1_MATRIX_3X2_F openTransform_{},transitionTransform_{};
     Box focus_{},dialogFocus_{};
     std::string place_;
-    ConsoleTab lastTab_=ConsoleTab::myGames;
+    ConsoleTab lastTab_=ConsoleTab::myLibrary;
     opennow::Screen lastScreen_=opennow::Screen::starting;
     unsigned lastSelected_=~0u;
     Dialog dialog_=Dialog::none;bool quick_=false;

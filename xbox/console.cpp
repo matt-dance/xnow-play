@@ -16,8 +16,11 @@ using winrt::Windows::Foundation::AsyncStatus;
 winrt::Windows::Foundation::IAsyncOperation<bool> pending{nullptr};
 bool switched=false;
 unsigned attempts=0;
+int lastFps=0,lastHeight=0;bool lastHdr=false;
 display::Mode readMode(const HdmiDisplayMode& m) {
-    return {m.ResolutionWidthInRawPixels(),m.ResolutionHeightInRawPixels(),m.RefreshRate()};
+    const bool hdrCap=m.IsSmpte2084Supported();
+    const bool hdrNow=hdrCap&&m.ColorSpace()==HdmiDisplayColorSpace::BT2020;
+    return {m.ResolutionWidthInRawPixels(),m.ResolutionHeightInRawPixels(),m.RefreshRate(),hdrCap,hdrNow};
 }
 void report(const char* what,const winrt::hresult_error& e) {
     char note[100];std::snprintf(note,sizeof(note),"DISPLAY %s hr=0x%08x",what,static_cast<unsigned>(e.code().value));
@@ -39,7 +42,7 @@ void refreshDisplay(opennow::Device& device) try {
     const auto hdmi=HdmiDisplayInformation::GetForCurrentView();
     if(!hdmi)return;
     auto next=device;
-    next.display4k=next.display120=next.display4k120=false;
+    next.display4k=next.display120=next.display4k120=next.displayHdr=next.outputHdr=false;
     unsigned count=0;
     // Some consoles expose the active mode even when the advertised list is empty.
     next.outputWidth=next.outputHeight=next.outputHz=0;
@@ -52,15 +55,15 @@ void refreshDisplay(opennow::Device& device) try {
     } catch(const winrt::hresult_error& e){report("mode enumeration failed",e);count=0;}
     if(!count) {
         // An empty list during a mode change is not a negative capability report.
-        next.display4k|=device.display4k;next.display120|=device.display120;next.display4k120|=device.display4k120;
+        next.display4k|=device.display4k;next.display120|=device.display120;next.display4k120|=device.display4k120;next.displayHdr|=device.displayHdr;
     }
     if(!count&&!next.outputHeight)return;
     if(next!=device) {
         device=next;
-        char note[160];
-        std::snprintf(note,sizeof(note),"DEVICE %s output=%ux%u@%u modes=%u 120Hz=%d 4K=%d 4K120=%d",
-            opennow::consoleName(device.console),device.outputWidth,device.outputHeight,device.outputHz,
-            count,device.display120,device.display4k,device.display4k120);
+        char note[180];
+        std::snprintf(note,sizeof(note),"DEVICE %s output=%ux%u@%u%s modes=%u 120Hz=%d 4K=%d 4K120=%d HDR=%d",
+            opennow::consoleName(device.console),device.outputWidth,device.outputHeight,device.outputHz,device.outputHdr?" HDR":"",
+            count,device.display120,device.display4k,device.display4k120,device.displayHdr);
         opennow_media_note(note);
     }
 } catch(const winrt::hresult_error& e){report("read failed",e);}
@@ -68,8 +71,9 @@ DisplaySize displaySize(const opennow::Device& d) {
     return {std::clamp(d.outputWidth,1920u,3840u),std::clamp(d.outputHeight,1080u,2160u)};
 }
 // Poll on the UI thread, never wait for HDMI or update state from a completion thread.
-void matchDisplay(int fps,int height) try {
-    const bool restore=!height||(height<2160&&fps<=60);
+void matchDisplay(int fps,int height,bool hdr) try {
+    const bool restore=!height||(!hdr&&height<2160&&fps<=60);
+    if(fps!=lastFps||height!=lastHeight||hdr!=lastHdr){attempts=0;lastFps=fps;lastHeight=height;lastHdr=hdr;}
     if(pending) {
         const auto status=pending.Status();
         if(status==AsyncStatus::Started&&!restore)return;
@@ -88,21 +92,27 @@ void matchDisplay(int fps,int height) try {
     }
     const auto current=hdmi.GetCurrentDisplayMode();
     const auto active=current?readMode(current):display::Mode{};
-    if(height>=2160&&active.uhd()&&active.hz>=59&&(fps<=60||active.fast()))return;
-    if(height<2160&&active.fast()&&static_cast<int>(active.height)>=height)return;
+    const bool hdrOk=hdr?active.hdrActive:!active.hdrActive;
+    if(hdrOk) {
+        if(height>=2160&&active.uhd()&&active.hz>=59&&(fps<=60||active.fast()))return;
+        if(height<2160&&fps>60&&active.fast()&&static_cast<int>(active.height)>=height)return;
+        if(height<2160&&fps<=60&&active.hz>=59&&static_cast<int>(active.height)>=height)return;
+    }
     HdmiDisplayMode best{nullptr};
-    int score=display::rank(active,fps,height)*4;
+    int score=hdrOk?display::rank(active,fps,height,hdr)*4:-1;
     for(const auto& m:hdmi.GetSupportedDisplayModes()) {
         const auto mode=readMode(m);
         if(fps<=60&&mode.fast())continue;
-        const int rank=display::rank(mode,fps,height);
+        const int rank=display::rank(mode,fps,height,hdr);
         if(rank<0)continue;
-        const int value=rank*4-(m.IsSmpte2084Supported()?1:0)-(m.ColorSpace()==HdmiDisplayColorSpace::BT2020?2:0);
+        const int value=hdr
+            ?rank*4+(m.ColorSpace()==HdmiDisplayColorSpace::BT2020?2:0)+(m.BitsPerPixel()>=30?1:0)
+            :rank*4-(m.IsSmpte2084Supported()?1:0)-(m.ColorSpace()==HdmiDisplayColorSpace::BT2020?2:0);
         if(value>score){score=value;best=m;}
     }
     if(!best)return;
-    char note[100];++attempts;
-    std::snprintf(note,sizeof(note),"DISPLAY requesting %ux%u at %.2f Hz attempt %u",best.ResolutionWidthInRawPixels(),
-        best.ResolutionHeightInRawPixels(),best.RefreshRate(),attempts);opennow_media_note(note);
-    pending=hdmi.RequestSetCurrentDisplayModeAsync(best);
+    char note[120];++attempts;
+    std::snprintf(note,sizeof(note),"DISPLAY requesting %ux%u at %.2f Hz%s attempt %u",best.ResolutionWidthInRawPixels(),
+        best.ResolutionHeightInRawPixels(),best.RefreshRate(),hdr?" HDR10":"",attempts);opennow_media_note(note);
+    pending=hdmi.RequestSetCurrentDisplayModeAsync(best,hdr?HdmiDisplayHdrOption::Eotf2084:HdmiDisplayHdrOption::None);
 } catch(const winrt::hresult_error& e){report("change failed",e);}

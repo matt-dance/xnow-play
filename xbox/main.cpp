@@ -3,12 +3,14 @@
 #include "app.hpp"
 #include "audio_output.hpp"
 #include "console.hpp"
-#include "navigation.hpp"
+#include "diagnostics.hpp"
 #include "library_grid.hpp"
+#include "native_keyboard.hpp"
+#include "navigation.hpp"
 #include "pad_gate.hpp"
 #include "platform.h"
-#include "diagnostics.hpp"
 #include "renderer.hpp"
+#include "ui_sounds.hpp"
 #include "video_decoder.hpp"
 #include <algorithm>
 #include <atomic>
@@ -18,9 +20,11 @@
 #include <exception>
 #include <mutex>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <winrt/Windows.ApplicationModel.Activation.h>
 #include <winrt/Windows.ApplicationModel.Core.h>
+#include <winrt/Windows.ApplicationModel.ExtendedExecution.h>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
@@ -32,6 +36,7 @@
 using namespace winrt;
 using namespace Windows::ApplicationModel;
 using namespace Windows::ApplicationModel::Core;
+using namespace Windows::ApplicationModel::ExtendedExecution;
 using namespace Windows::Gaming::Input;
 using namespace Windows::UI::Core;
 namespace {
@@ -75,18 +80,37 @@ struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
             std::lock_guard guard(suspendLock_);suspend_=args.SuspendingOperation().GetDeferral();suspending_=true;
         });
         CoreApplication::Resuming([this](auto&&,auto&&){resumed_=true;});
+        CoreApplication::EnteredBackground([this](auto&&,auto&&) {
+            inBackground_.store(true,std::memory_order_release);
+            opennow_media_note("APP entered background");
+        });
+        CoreApplication::LeavingBackground([this](auto&&,auto&&) {
+            inBackground_.store(false,std::memory_order_release);
+            leavingBackground_.store(true,std::memory_order_release);
+            opennow_media_note("APP leaving background");
+        });
         inputWake_=CreateEventExW(nullptr,nullptr,0,EVENT_MODIFY_STATE|SYNCHRONIZE);
+        uiSounds_.init();
         createRenderer();
     }
     void SetWindow(const CoreWindow& window) {
         window.Closed([this](auto&&,auto&&){opennow_media_note("APP window closed");closed_=true;});
+        window.Activated([this](auto&&,const WindowActivatedEventArgs& args) {
+            const bool active=args.WindowActivationState()!=CoreWindowActivationState::Deactivated;
+            windowActive_.store(active,std::memory_order_release);
+            if(!active)keyboard_.hide();
+        });
         window.PointerCursor(nullptr);
-        window_=window;attachRenderer();
+        window_=window;
+        keyboard_.attach(window);
+        attachRenderer();
         startApp();
     }
     void Load(const hstring&) {}
     void Uninitialize() {
+        releaseExtendedExecution();
         stopInputThread();
+        uiSounds_.shutdown();
         if(inputWake_){CloseHandle(inputWake_);inputWake_=nullptr;}
     }
     void Run() {
@@ -96,16 +120,28 @@ struct View:implements<View,IFrameworkViewSource,IFrameworkView> {
             Windows::UI::ViewManagement::ApplicationViewBoundsMode::UseCoreWindow); // draw to the screen edges
         const auto dispatcher=CoreWindow::GetForCurrentThread().Dispatcher();
         while(!closed_) {
-            if(streaming_&&decoder_)decoder_->waitForFrame(4); // returns as soon as a picture is decoded
+            if(streaming_&&!inBackground_.load(std::memory_order_acquire)&&!appSuspended_&&decoder_)
+                decoder_->waitForFrame(4); // returns as soon as a picture is decoded
             diagnostics::phase="events";
             dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
             if(suspending_.exchange(false))suspend();
-            if(resumed_.exchange(false)&&!app_)startApp();
-            if(app_)guardedStep();
-            else std::this_thread::sleep_for(std::chrono::milliseconds(16)); // suspended: nothing may be drawn
+            if(resumed_.exchange(false))resumeFromSuspend();
+            if(leavingBackground_.exchange(false)) {
+                if(appSuspended_)resumeFromSuspend();
+                nextDisplayCheck_=0; // re-check HDMI/HDR/VRR immediately after returning from Xbox Settings
+            }
+            if(app_&&!appSuspended_&&!inBackground_.load(std::memory_order_acquire))guardedStep();
+            else {
+                if(inBackground_.load(std::memory_order_acquire)) {
+                    opennow::GamepadState neutral;neutral.connected=true;
+                    passThrough(false,neutral);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            }
         }
+        releaseExtendedExecution();
         stopInputThread();
-        matchDisplay(0,0);
+        matchDisplay(0,0,false);
         if(ending_.joinable())ending_.join();
         app_.reset();
     }
@@ -118,6 +154,24 @@ private:
         device_=detectDevice();const auto size=displaySize(device_);
         renderer_->attach(reinterpret_cast<::IUnknown*>(get_abi(window_)),size.width,size.height);
     }
+    void requestExtendedExecution() try {
+        if(extended_)return;
+        ExtendedExecutionSession session;
+        session.Reason(ExtendedExecutionReason::Unspecified);
+        session.Description(L"Keep cloud game stream alive while visiting Xbox settings");
+        session.Revoked([this](auto&&,const ExtendedExecutionRevokedEventArgs&) {
+            opennow_media_note("APP background extended execution revoked");
+        });
+        extended_=session;
+        auto op=session.RequestExtensionAsync();
+        op.Completed([](auto&& async,Windows::Foundation::AsyncStatus status) {
+            if(status==Windows::Foundation::AsyncStatus::Completed&&async.GetResults()==ExtendedExecutionResult::Allowed)
+                opennow_media_note("APP background extended execution allowed");
+        });
+    } catch(const hresult_error&) {}
+    void releaseExtendedExecution() noexcept try {
+        if(extended_){extended_.Close();extended_=nullptr;}
+    } catch(const hresult_error&) {}
     // Drawing can fail for a moment while the TV changes modes, and for good when the graphics device is lost.
     // Neither may close the app.
     void guardedStep() {
@@ -139,10 +193,11 @@ private:
     void rebuild() {
         if(++rebuilds_>3)throw hresult_error(DXGI_ERROR_DEVICE_REMOVED,L"The graphics device keeps failing");
         opennow_media_note("RENDER starting again");
+        releaseExtendedExecution();
         stopInputThread();
         if(ending_.joinable())ending_.join();
         app_.reset(); // ends a running game; the decoder belongs to the lost device
-        matchDisplay(0,0);displayMode_={};
+        matchDisplay(0,0,false);displayMode_={};
         for(int tries=0;;++tries) {
             decoder_.reset();renderer_.reset();
             try {createRenderer();attachRenderer();break;}
@@ -156,7 +211,7 @@ private:
         stopInputThread();
         if(ending_.joinable())ending_.join(); // the decoder and audio output belong to one App at a time
         refreshDisplay(device_);nextDisplayCheck_=0;device_.vrr=renderer_->tearingSupported(); // the TV may have changed while suspended
-        navigation_={};streaming_=false;
+        navigation_={};streaming_=false;hdrSignal_=false;appSuspended_=false;displayMode_={};
         app_=std::make_unique<opennow::App>(*decoder_,audio_,device_);app_->start();
         startInputThread();
     }
@@ -173,10 +228,10 @@ private:
         if(view.screen!=opennow::Screen::library){nextMemory_=0;return;}
         const auto& ui=navigation_.ui();
         const Menu menu{ui.tab,ui.dialog,view.page,static_cast<unsigned>(view.games.size()),
-            ui.tab==ConsoleTab::settings?ui.settingRow:consoleGrid::cellOf(ui.selected,!view.page&&ui.tab!=ConsoleTab::search).row,
+            ui.tab==ConsoleTab::settings?ui.settingRow:consoleGrid::cellOf(ui.selected,!view.page&&(ui.tab==ConsoleTab::myLibrary||ui.tab==ConsoleTab::allGames)).row,
             view.catalogLoading,view.catalogFailed};
         if(!nextMemory_||menu!=menu_) {
-            constexpr const char* tabs[]={"library","browse","search","settings"};
+            constexpr const char* tabs[]={"favorites","library","browse","search","settings"};
             char line[144];
             std::snprintf(line,sizeof(line),"MENU %s page=%u items=%u row=%u dialog=%u loading=%d failed=%d",
                 tabs[static_cast<unsigned>(menu.tab)],menu.page,menu.count,menu.row,
@@ -192,31 +247,71 @@ private:
         const bool check=now>=nextDisplayCheck_&&(!streaming_||now<settleUntil_||navigation_.ui().quickMenu);
         if(check) {
             diagnostics::phase="HDMI";
+            const auto previousDevice=device_;
             refreshDisplay(device_);
+            if(device_!=previousDevice) {
+                app_->setDevice(device_);
+                if(device_.outputHdr!=previousDevice.outputHdr)renderer_->notifyDisplayChanged();
+            }
             const auto size=displaySize(device_);
             renderer_->resize(size.width,size.height);
             nextDisplayCheck_=now+3000000;
+        }
+        diagnostics::phase="keyboard";
+        navigation_.setKeyboardOpen(keyboard_.visible());
+        if(const auto kev=keyboard_.poll();kev.changed||kev.submitted||kev.cancelled) {
+            if(kev.changed)navigation_.onKeyboardText(kev.text);
+            if(kev.submitted)navigation_.onKeyboardSubmit(kev.text,*app_);
+            else if(kev.cancelled)navigation_.onKeyboardCancel();
         }
         diagnostics::phase="navigation";
         view.limits.device=device_;
         inputDeadzone_.store(view.preferences.deadzone,std::memory_order_relaxed);
         inputVibration_.store(view.preferences.vibration,std::memory_order_relaxed);
-        const auto pad=readPad(view.preferences.deadzone).state;
-        passThrough(navigation_.update(view,pad,now,*app_),pad);
+        const bool focused=windowActive_.load(std::memory_order_acquire);
+        const auto pad=focused?readPad(view.preferences.deadzone).state:opennow::GamepadState{};
+        passThrough(focused&&navigation_.update(view,pad,now,*app_),pad);
+        if(navigation_.takeKeyboardRequest()) {
+            if(view.screen==opennow::Screen::library&&navigation_.ui().tab==ConsoleTab::search)
+                keyboard_.show(navigation_.ui().searchInput,128,140,1664,68);
+        } else if(keyboard_.visible()&&(view.screen!=opennow::Screen::library||navigation_.ui().tab!=ConsoleTab::search)) {
+            keyboard_.hide();
+        }
+        navigation_.setKeyboardOpen(keyboard_.visible());
+        if(const auto cue=navigation_.takeSound();cue!=UiSound::none&&view.preferences.sounds)
+            uiSounds_.play(cue);
         traceMenu(view,now);
         const bool streaming=view.screen==opennow::Screen::streaming,started=streaming&&!streaming_;
-        if(streaming!=streaming_)noteMemory(started?"game shown":"game left");
+        if(streaming!=streaming_) {
+            noteMemory(started?"game shown":"game left");
+            if(streaming)requestExtendedExecution();
+            else {
+                releaseExtendedExecution();
+                hdrSignal_=false;app_->media().actualHdr.store(false,std::memory_order_relaxed);
+            }
+        }
         streaming_=streaming;
         // At 120 Hz a finished picture waits half as long for the TV, whatever the game's own rate.
         const bool fast=view.limits.device.display120&&view.preferences.sync!=opennow::SyncMode::vsync;
-        const std::pair mode{!streaming?0:fast?std::max(120,view.streamFps):view.streamFps,streaming?view.streamHeight:0};
+        const bool wantHdr=streaming&&hdrSignal_;
+        const std::tuple<int,int,bool> mode{!streaming?0:fast?std::max(120,view.streamFps):view.streamFps,streaming?view.streamHeight:0,wantHdr};
         if(mode!=displayMode_||check) {
             if(mode!=displayMode_){nextDisplayCheck_=now+1000000;settleUntil_=now+15000000;}
-            diagnostics::phase="HDMI";displayMode_=mode;matchDisplay(mode.first,mode.second);
+            diagnostics::phase="HDMI";displayMode_=mode;matchDisplay(std::get<0>(mode),std::get<1>(mode),std::get<2>(mode));
         }
         // Showing the same picture again would only make the next one wait.
         if(streaming&&!started&&!decoder_->hasFrame()&&!renderer_->overlayChanged(view,navigation_.ui(),now)&&now<drawnAt_+500000)return;
         const auto drawn=renderer_->draw(view,navigation_.ui(),*decoder_,now);drawnAt_=now;
+        if(streaming&&drawn.hdr!=hdrSignal_) {
+            hdrSignal_=drawn.hdr;
+            app_->media().actualHdr.store(drawn.hdr,std::memory_order_relaxed);
+            opennow_media_note(drawn.hdr?"VIDEO HDR10 (SMPTE 2084) stream detected":"VIDEO SDR stream detected");
+            const std::tuple<int,int,bool> nextMode{fast?std::max(120,view.streamFps):view.streamFps,view.streamHeight,hdrSignal_};
+            if(nextMode!=displayMode_) {
+                nextDisplayCheck_=now+1000000;settleUntil_=now+15000000;
+                diagnostics::phase="HDMI";displayMode_=nextMode;matchDisplay(std::get<0>(nextMode),std::get<1>(nextMode),std::get<2>(nextMode));
+            }
+        }
         if(!drawn.freshFrame)return;
         ++app_->media().presented;
         if(const auto shown=opennow_clock_us();drawn.decodedAtUs&&shown>=drawn.decodedAtUs)
@@ -228,7 +323,7 @@ private:
         if(gate_.isOpen()==on)return;
         if(on){gate_.open(pad.buttons);if(inputWake_)SetEvent(inputWake_);return;}
         opennow::GamepadState neutral;neutral.connected=pad.connected; // still connected, or games pause or lose it
-        gate_.close();app_->input(neutral);
+        gate_.close();if(app_)app_->input(neutral);
     }
     void startInputThread() {
         stopInput_.store(false,std::memory_order_relaxed);
@@ -269,10 +364,10 @@ private:
             }
             {
                 std::lock_guard guard(gateLock_);playing=gate_.isOpen();
-                if(playing)app_->input(gate_.filter(pad.state));
+                if(playing&&app_)app_->input(gate_.filter(pad.state));
             }
             if(!playing)continue;
-            if(const auto r=app_->takeRumble();r&&pad.device&&inputVibration_.load(std::memory_order_relaxed)) {
+            if(const auto r=app_?app_->takeRumble():std::optional<opennow::Rumble>{};r&&pad.device&&inputVibration_.load(std::memory_order_relaxed)) {
                 vibrate(pad.device,{r->lowFrequency/65535.0,r->highFrequency/65535.0,0,0});
                 rumbling=pad.device;rumbleEnd=now+r->durationMs*1000ull;
             } else if(rumbleEnd&&now>=rumbleEnd)quiet();
@@ -287,31 +382,53 @@ private:
         if(timer)CloseHandle(timer);
     }
     void suspend() {
-        opennow_media_note("APP suspending");
+        opennow_media_note("APP suspending (preserving active cloud session)");
         SuspendingDeferral deferral{nullptr};
         {std::lock_guard guard(suspendLock_);std::swap(deferral,suspend_);}
+        keyboard_.hide();
         stopInputThread();
-        matchDisplay(0,0);displayMode_={};
+        releaseExtendedExecution();
+        matchDisplay(0,0,false);displayMode_={};hdrSignal_=false;streaming_=false;
+        appSuspended_=true;
+        uiSounds_.suspend();
+        if(app_)app_->suspend(); // pauses local stream cleanly without DELETEing the cloud seat
         renderer_->trim();
-        // If this outlasts the time the console allows, the saved record ends the session next start.
-        if(ending_.joinable())ending_.join();
-        ending_=std::thread([app=std::move(app_),deferral]() mutable {
-            diagnostics::phase="suspend";app.reset();
-            try {if(deferral)deferral.Complete();}
-            catch(const hresult_error&){opennow_media_note("APP suspend deferral expired");}
-        });
+        try {if(deferral)deferral.Complete();}
+        catch(const hresult_error&){opennow_media_note("APP suspend deferral expired");}
+    }
+    void resumeFromSuspend() {
+        if(!appSuspended_)return;
+        opennow_media_note("APP resuming");
+        appSuspended_=false;
+        uiSounds_.resume();
+        refreshDisplay(device_);device_.vrr=renderer_->tearingSupported();
+        const auto size=displaySize(device_);
+        renderer_->resize(size.width,size.height);
+        renderer_->notifyDisplayChanged();
+        nextDisplayCheck_=0;
+        if(app_) {
+            app_->setDevice(device_);
+            app_->resume(); // automatically reconnects to the preserved cloud session if one was running
+            startInputThread();
+        } else {
+            startApp();
+        }
     }
     std::unique_ptr<Renderer> renderer_;std::unique_ptr<VideoDecoder> decoder_;AudioOutput audio_;
+    UiSounds uiSounds_;NativeKeyboard keyboard_;
     std::unique_ptr<opennow::App> app_;std::thread ending_;
+    ExtendedExecutionSession extended_{nullptr};
     std::thread inputThread_;HANDLE inputWake_=nullptr;
-    std::atomic_bool stopInput_{false},inputVibration_{true};std::atomic_int inputDeadzone_{8};
+    std::atomic_bool stopInput_{false},inputVibration_{true},windowActive_{true},inBackground_{false},leavingBackground_{false};
+    std::atomic_int inputDeadzone_{8};
     std::mutex gateLock_;PadGate gate_;
     std::mutex suspendLock_;SuspendingDeferral suspend_{nullptr};
     std::atomic_bool suspending_{false},resumed_{false};
     CoreWindow window_{nullptr};
     std::uint64_t failingSince_=0,rebuiltAt_=0,nextDisplayCheck_=0,settleUntil_=0;unsigned rebuilds_=0;
     opennow::Device device_;Navigation navigation_;
-    bool closed_=false,streaming_=false;std::uint64_t drawnAt_=0;std::pair<int,int> displayMode_{};
+    bool closed_=false,streaming_=false,hdrSignal_=false,appSuspended_=false;std::uint64_t drawnAt_=0;
+    std::tuple<int,int,bool> displayMode_{};
 };
 // Only log relative addresses within this executable. Match them against this build's linker map.
 extern "C" IMAGE_DOS_HEADER __ImageBase;

@@ -15,7 +15,7 @@ constexpr float W=Interface::width,H=Interface::height;
 // Everything readable stays inside this: a TV may hide the outer 5%.
 constexpr float left=96,right=1824,top=54,bottom=1026;
 constexpr Box tray{left,120,right-left,826};
-constexpr float contentX=128,contentW=1664,gridY=144,resultsY=164,gap=20;
+constexpr float contentX=128,contentW=1664,gridY=144,resultsY=242,gap=20;
 constexpr float tileRadius=8,panelRadius=14;
 // NVIDIA's covers are 628x888. A tile is one whole cover with its name and store below.
 constexpr float tileW=(contentW-(consoleGrid::columns-1)*gap)/consoleGrid::columns,coverH=tileW*888/628,captionH=66,tileH=coverH+captionH,rowPitch=tileH+16;
@@ -67,7 +67,7 @@ Box place(unsigned index,bool featured,float y) {
 // The picture inside a tile. The wide tile shows NVIDIA's 16:9 artwork.
 Box artBox(Box tile) {return {tile.x,tile.y,tile.w,tile.w>tileW+1?tile.w*9/16:coverH};}
 Box inflate(Box b,float dx,float dy) noexcept {return {b.x-dx,b.y-dy,b.w+2*dx,b.h+2*dy};}
-bool featuredGrid(const Snapshot& v,const UiState& ui) {return v.page==0&&(ui.tab==ConsoleTab::myGames||ui.tab==ConsoleTab::allGames);}
+bool featuredGrid(const Snapshot& v,const UiState& ui) {return v.page==0&&(ui.tab==ConsoleTab::myLibrary||ui.tab==ConsoleTab::allGames);}
 bool searching(const UiState& ui) {return ui.tab==ConsoleTab::search&&!ui.searchOnResults;}
 // The data center games will use, when its delay is known.
 const opennow::Region* dataCenter(const Snapshot& v) {
@@ -78,10 +78,12 @@ const opennow::Region* dataCenter(const Snapshot& v) {
     }
     return best;
 }
-std::string picture(const opennow::Preferences& p) {return (p.height==2160?"4K":number(p.height)+"p")+" at "+number(p.fps)+" FPS";}
+std::string picture(const opennow::Preferences& p,const opennow::Device& d) {
+    return (p.height==2160?"4K":number(p.height)+"p")+" at "+number(p.fps)+" FPS"+(opennow::usesHdr(p,d)?" HDR":"");
+}
 std::string output(const opennow::Device& d) {
     if(!d.outputHeight||!d.outputHz)return "Not reported";
-    return number(d.outputWidth)+" x "+number(d.outputHeight)+" at "+number(d.outputHz)+" Hz";
+    return number(d.outputWidth)+" x "+number(d.outputHeight)+" at "+number(d.outputHz)+" Hz"+(d.outputHdr?" HDR":"");
 }
 // Some messages come as phrases; on these screens they stand on their own.
 std::string sentence(std::string text) {if(!text.empty()&&std::isalnum(static_cast<unsigned char>(text.back())))text+='.';return text;}
@@ -174,11 +176,30 @@ void Interface::line(float x1,float y1,float x2,float y2,float thickness,Color c
 void Interface::chevron(float x,float y,int direction,Color c) {
     const float d=direction<0?-5.f:5.f;line(x-d,y-9,x+d,y,3,c);line(x+d,y,x-d,y+9,3,c);
 }
+void Interface::star(float x,float y,float radius,Color c,bool filled) {
+    com_ptr<ID2D1PathGeometry> geo;com_ptr<ID2D1GeometrySink> sink;
+    if(FAILED(factory_->CreatePathGeometry(geo.put()))||FAILED(geo->Open(sink.put())))return;
+    D2D1_POINT_2F pts[10]{};
+    for(int i=0;i<10;++i) {
+        const float a=-1.5707963f+i*.62831853f,r=(i%2==0)?radius:radius*.44f;
+        pts[i]={x+r*std::cos(a),y+r*std::sin(a)};
+    }
+    sink->BeginFigure(pts[0],filled?D2D1_FIGURE_BEGIN_FILLED:D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddLines(pts+1,9);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if(FAILED(sink->Close()))return;
+    const auto color=d2d(c);brush_->SetColor(&color);
+    if(filled)d2d_->FillGeometry(geo.get(),brush_.get());
+    else d2d_->DrawGeometry(geo.get(),brush_.get(),2.f,round_.get());
+}
 // Draw the tab symbols at the same weight without relying on an icon font on the console.
 void Interface::tabIcon(ConsoleTab tab,float x,float y,Color c) {
     constexpr float weight=2.5f;
     switch(tab) {
-    case ConsoleTab::myGames:
+    case ConsoleTab::favorites:
+        star(x,y,10,c,true);
+        break;
+    case ConsoleTab::myLibrary:
         for(float dx:{-10.f,-3.f})stroke({x+dx,y-10,4,20},1,2,c);
         line(x+5,y-9,x+10,y+9,4,c);
         break;
@@ -195,6 +216,7 @@ void Interface::tabIcon(ConsoleTab tab,float x,float y,Color c) {
             line(x+8*dx,y+8*dy,x+10*dx,y+10*dy,3.5f,c);
         }
         break;
+    case ConsoleTab::count:break;
     }
 }
 void Interface::focusRing(Box b,float radius) {
@@ -391,7 +413,7 @@ Interface::Overlay Interface::overlay(const Snapshot& v,const UiState& ui) noexc
     Overlay o;if(v.screen!=Screen::streaming)return o;
     o.stats=v.preferences.stats&&!ui.quickMenu;o.connecting=!v.inputReady;o.quick=ui.quickMenu;
     o.hold=ui.exitHold>.17f?static_cast<int>(ui.exitHold*60):0;
-    if(o.quick){o.row=ui.quickRow;o.dialog=ui.dialog;o.focus=ui.dialogFocus;o.sync=v.preferences.sync;o.savedStats=v.preferences.stats;}
+    if(o.quick){o.row=ui.quickRow;o.dialog=ui.dialog;o.focus=ui.dialogFocus;o.sync=v.preferences.sync;o.savedStats=v.preferences.stats;o.hdr=v.hdrActive;}
     if(o.quick||o.stats){o.fps=v.shownFps;o.rtt=v.rttMs;o.mbps=static_cast<int>(v.receivedMbps*10);}
     return o;
 }
@@ -451,7 +473,7 @@ void Interface::library(const Snapshot& v,const UiState& ui) {
     if(!v.catalogLoading)loadingSince_=0;else if(!loadingSince_)loadingSince_=now_;
     topBar(v,ui.tab);
     beginTransition(tabAt_,tabUs,10);
-    if(ui.tab==ConsoleTab::settings||searching(ui)) {
+    if(ui.tab==ConsoleTab::settings) {
         shadow(tray,panelRadius,10,.26f);
         fill(tray,panelRadius,panel.with(.92f));
         stroke(tray,panelRadius,1.5f,ink.with(.1f));
@@ -465,28 +487,35 @@ void Interface::library(const Snapshot& v,const UiState& ui) {
     else if(ui.dialog==Dialog::account)account(v,ui.dialogFocus);
 }
 void Interface::topBar(const Snapshot& v,ConsoleTab selected) {
-    constexpr float y=80,tabW=158,first=W/2-2*tabW;
-    constexpr const char* names[]={"My games","All games","Search","Settings"};
-    glyph(Glyph::lb,first-64,y,true);glyph(Glyph::rb,first+4*tabW+14,y,true);
-    float targetX=0,targetW=0;
-    for(unsigned i=0;i<std::size(names);++i) {
+    constexpr float y=80,tabGap=22;
+    constexpr const char* names[]={"My Favorites","My Library","All Games","Search","Settings"};
+    constexpr unsigned tabCount=static_cast<unsigned>(std::size(names));
+    float widths[tabCount]{},totalW=0;
+    for(unsigned i=0;i<tabCount;++i) {
         const auto tab=static_cast<ConsoleTab>(i);const bool on=tab==selected;
-        const auto& type=on?strongSmall_:small_;const auto color=on?ink:muted;
-        const float center=first+(i+.5f)*tabW,w=measure(names[i],type)+36,x=center-w/2;
-        if(on){targetX=x;targetW=w;}
+        widths[i]=measure(names[i],on?strongSmall_:small_)+44;
+        totalW+=widths[i]+(i?tabGap:0);
+    }
+    const float first=(W-totalW)/2;
+    glyph(Glyph::lb,first-66,y,true);glyph(Glyph::rb,first+totalW+16,y,true);
+    float xs[tabCount]{},curX=first,targetX=first,targetW=widths[0];
+    for(unsigned i=0;i<tabCount;++i) {
+        xs[i]=curX;
+        if(static_cast<ConsoleTab>(i)==selected){targetX=curX;targetW=widths[i];}
+        curX+=widths[i]+tabGap;
     }
     if(!tabPlaced_){tabPlaced_=true;tabLineX_=targetX;tabLineW_=targetW;}
     else {
         tabLineX_+=(targetX-tabLineX_)*fastEase_;if(std::abs(targetX-tabLineX_)<.4f)tabLineX_=targetX;
         tabLineW_+=(targetW-tabLineW_)*fastEase_;if(std::abs(targetW-tabLineW_)<.4f)tabLineW_=targetW;
     }
-    fill({tabLineX_-12,y-22,tabLineW_+24,44},10,ink.with(.08f));
+    fill({tabLineX_-10,y-22,tabLineW_+20,44},10,ink.with(.08f));
     fill({tabLineX_,y+26,tabLineW_,4.5f},2.25f,accent);
-    for(unsigned i=0;i<std::size(names);++i) {
+    for(unsigned i=0;i<tabCount;++i) {
         const auto tab=static_cast<ConsoleTab>(i);const bool on=tab==selected;
         const auto& type=on?strongSmall_:small_;const auto color=on?ink:muted;
-        const float center=first+(i+.5f)*tabW,w=measure(names[i],type)+36,x=center-w/2;
-        tabIcon(tab,x+12,y,on?accent:color);
+        const float x=xs[i],w=widths[i];
+        tabIcon(tab,x+14,y,on?accent:color);
         text(names[i],{x+36,y-20,w-32,38},type,color);
     }
 
@@ -495,14 +524,15 @@ void Interface::topBar(const Snapshot& v,ConsoleTab selected) {
     const auto plan=opennow::planName(v.limits.plan);
     if(!plan.empty()) {
         const bool ultimate=plan=="Ultimate";
-        const float w=std::min(first-96-x,measure(plan,key_)+28);
+        const float maxW=std::max(60.f,first-88-x);
+        const float w=std::min(maxW,measure(plan,key_)+24);
         fill({x,y-17,w,34},7,ultimate?accent.with(.16f):ink.with(.12f));
         stroke({x,y-17,w,34},7,1.5f,ultimate?accent.with(.42f):ink.with(.18f));
-        text(plan,{x+10,y-18,w-20,34},key_,ultimate?ownedText:ink,Align::center);
+        text(plan,{x+8,y-18,w-16,34},key_,ultimate?ownedText:ink,Align::center);
     }
 
     const auto& clock=clockNow();
-    constexpr float statusX=first+4*tabW+96;
+    const float statusX=first+totalW+80;
     const float clockX=contentX+contentW-std::min(180.f,measure(clock,item_)+4);
     text(clock,{clockX,y-20,contentX+contentW-clockX,38},item_,ink,Align::right);
     if(const auto* r=dataCenter(v)) {
@@ -513,9 +543,9 @@ void Interface::topBar(const Snapshot& v,ConsoleTab selected) {
             const float dotX=end-delayW-12;
             circle(dotX,y,4.5f,latencyColor(static_cast<int>(r->latencyMs)));
             text(delay,{end-delayW,y-20,delayW,38},strongSmall_,ink,Align::right);
-            text(r->name,{statusX,y-20,dotX-14-statusX,38},small_,muted,Align::right);
+            text(r->name,{statusX,y-20,std::max(0.f,dotX-14-statusX),38},small_,muted,Align::right);
         } else {
-            text(r->name,{statusX,y-20,end-statusX,38},small_,muted,Align::right);
+            text(r->name,{statusX,y-20,std::max(0.f,end-statusX),38},small_,muted,Align::right);
         }
     }
 }
@@ -526,10 +556,11 @@ void Interface::footer(const Snapshot& v,const UiState& ui) {
     if(ui.tab==ConsoleTab::settings) {
         actions={{{Glyph::a},"Change"},{{Glyph::x},"Measure delay"},{{Glyph::b},"Back"}};
     } else if(searching(ui)) {
-        actions={{{Glyph::a},"Select"},{{Glyph::x},"Delete"},{{Glyph::y},"Search"},{{Glyph::b},"Back"}};
+        actions={{{Glyph::a},"Type"},{{Glyph::y},"Search"},{{Glyph::x},"Clear"},{{Glyph::b},"Back"}};
     } else if(!v.games.empty()&&!v.catalogLoading) {
-        actions={{{Glyph::a},"Select"}};
-        if(ui.tab==ConsoleTab::search)actions.push_back({{Glyph::b},"Keyboard"});
+        const auto* game=selectedGame(v,ui);
+        actions={{{Glyph::a},"Select"},{{Glyph::x},game&&game->favorite?"Unfavorite":"Favorite"}};
+        if(ui.tab==ConsoleTab::search)actions.push_back({{Glyph::y},"Edit search"});
         else actions.push_back({{Glyph::y},"Search"});
         std::vector<Glyph> triggers;
         if(v.page)triggers.push_back(Glyph::lt);
@@ -540,7 +571,7 @@ void Interface::footer(const Snapshot& v,const UiState& ui) {
     }
     if(ui.tab!=ConsoleTab::settings)actions.push_back({{Glyph::menu},"Settings"});
     hints(actions,contentX,y);
-    text(::picture(v.preferences),{contentX+contentW-400,y-20,400,38},small_,muted,Align::right);
+    text(::picture(v.preferences,v.limits.device),{contentX+contentW-400,y-20,400,38},small_,muted,Align::right);
 }
 void Interface::tile(const opennow::LibraryItem& game,Box b,bool showOwned,bool focused,float lift) {
     const auto rawArt=artBox(b);const bool wideTile=rawArt.w>tileW+1;
@@ -557,6 +588,11 @@ void Interface::tile(const opennow::LibraryItem& game,Box b,bool showOwned,bool 
     }
     if(bitmap)artwork(bitmap,art,tileRadius,opacity);
     stroke(art,tileRadius,1.25f,ink.with(focused?.20f:.09f));
+    if(game.favorite) {
+        const float bx=art.x+art.w-24,by=art.y+24;
+        circle(bx,by,15,shell.with(.82f));
+        star(bx,by,8.5f,accent,true);
+    }
     bool showDot=false;const auto storeText=tileStoreLabel(game,showOwned,showDot);
     const float y=rawArt.y+rawArt.h+(wideTile?12.f:8.f)+(focused?growY*.6f:0.f),h=wideTile?42.f:30.f;
     text(game.title,{b.x+2,y,b.w-4,h},wideTile?title_:strongSmall_,focused?ink:ink.with(.92f));
@@ -599,10 +635,10 @@ void Interface::gameGrid(const Snapshot& v,const UiState& ui,bool featured,float
         for(unsigned i=start,n=consoleGrid::rowLength(r,count,featured);i<start+n;++i) {
             auto b=place(i,featured,y);b.y-=scroll_;
             if(focus&&i==at){focusedBox=b;drawFocused=true;}
-            else tile(v.games[i],b,ui.tab!=ConsoleTab::myGames,false,0);
+            else tile(v.games[i],b,ui.tab!=ConsoleTab::myLibrary,false,0);
         }
     }
-    if(drawFocused)tile(v.games[at],focusedBox,ui.tab!=ConsoleTab::myGames,true,tileLift_);
+    if(drawFocused)tile(v.games[at],focusedBox,ui.tab!=ConsoleTab::myLibrary,true,tileLift_);
     if(focus) {
         const auto raw=artBox(place(at,featured,y));
         const float grow=3.5f*tileLift_,growY=grow*(raw.h/raw.w);
@@ -620,58 +656,56 @@ void Interface::notice(std::string_view heading,std::string_view body,const std:
     text(heading,{x,y,w,56},headline_,ink,Align::center);text(body,{x,y+66,w,100},body_,muted,Align::center);hints(actions,W/2,y+190,Align::center);
 }
 void Interface::catalog(const Snapshot& v,const UiState& ui) {
-    const bool mine=ui.tab==ConsoleTab::myGames;
+    if(ui.tab==ConsoleTab::favorites) {
+        if(!v.games.empty())gameGrid(v,ui,false,gridY,true);
+        else notice("No favorites yet","Press X on any game in My Library, All Games or Search to pin it here for instant access.",{{{Glyph::a},"My Library"}},400);
+        return;
+    }
+    const bool mine=ui.tab==ConsoleTab::myLibrary;
     if(v.catalogLoading)skeleton(gridY,2,true);
     else if(v.catalogFailed)notice("Could not load games",sentence(v.message),{{{Glyph::a},"Try again"}},420);
     else if(!v.games.empty())gameGrid(v,ui,featuredGrid(v,ui),gridY,true);
-    else if(mine)notice("No games in your library yet","Games you own appear here once their store is linked to your GeForce NOW account. You can also look through everything GeForce NOW offers.",{{{Glyph::a},"All games"}},400);
+    else if(mine)notice("No games in your library yet","Games you own appear here once their store is linked to your GeForce NOW account. You can also look through everything GeForce NOW offers.",{{{Glyph::a},"All Games"}},400);
     else notice("No games here","GeForce NOW did not list any games.",{},420);
 }
 void Interface::search(const Snapshot& v,const UiState& ui) {
     const auto quoted="\""+v.searchQuery+"\"";
-    if(ui.searchOnResults) {
-        text("Results for "+quoted,{contentX,122,1300,34},item_,ink);
-        if(v.catalogLoading)skeleton(resultsY,2,false);else gameGrid(v,ui,false,resultsY,true);
-        return;
+    const Box field{contentX,140,contentW,68};
+    const bool barFocused=!ui.searchOnResults;
+    fill(field,panelRadius,panel.with(.92f));
+    stroke(field,panelRadius,2.f,barFocused?accent.with(.65f):ink.with(.14f));
+    if(barFocused)focusRing(follow(field),panelRadius);
+    tabIcon(ConsoleTab::search,field.x+30,field.y+field.h/2,barFocused?accent:muted);
+    const auto& typed=ui.searchInput;const float textX=field.x+58;
+    const std::string rightTag=ui.keyboardOpen?"Xbox keyboard active":barFocused?"Press A to type with Xbox keyboard":"Press Y to edit search";
+    const float tagW=measure(rightTag,small_)+28;
+    if(typed.empty())text("Search GeForce NOW games...",{textX,field.y,field.w-tagW-84,field.h-2},label_,muted);
+    else text(typed,{textX,field.y,field.w-tagW-84,field.h-2},item_,ink);
+    if((barFocused||ui.keyboardOpen)&&now_/530000%2==0)
+        fill({textX+(typed.empty()?0:std::min(field.w-tagW-90,measure(typed,item_)+4)),field.y+18,3,32},1.5f,accent);
+    text(rightTag,{field.x+field.w-tagW-18,field.y,tagW,field.h-2},small_,ui.keyboardOpen?accent:muted,Align::right);
+    if(v.catalogLoading) {
+        skeleton(resultsY,2,false);
+    } else if(v.catalogFailed) {
+        notice("Could not search",sentence(v.message),{{{Glyph::y},"Try again"}},460);
+    } else if(!v.games.empty()) {
+        gameGrid(v,ui,false,resultsY,ui.searchOnResults);
+    } else if(!v.searchQuery.empty()) {
+        notice("Nothing found for "+quoted,"Check the spelling, or press A to try a shorter name.",{{{Glyph::a},"Edit search"}},460);
+    } else {
+        notice("Find any game on GeForce NOW","Press A to open the Xbox keyboard and search across every store. Press X on any result to pin it to My Favorites.",{{{Glyph::a},"Open Xbox keyboard"}},440);
     }
-    const Box field{contentX,142,contentW,64};
-    fill(field,tileRadius,shell.with(.78f));stroke(field,tileRadius,2,accent.with(.45f));
-    const auto& typed=ui.searchInput;const float textX=field.x+24;
-    if(typed.empty())text("Type the name of a game",{textX+14,field.y,900,62},label_,muted);
-    else text(typed,{textX,field.y,field.w-60,62},label_,ink);
-    if(now_/530000%2==0)fill({textX+(typed.empty()?0:std::min(field.w-60,measure(typed,label_)+4)),field.y+16,3,32},1.5f,accent);
-    constexpr float space=12,keyW=(contentW-9*space)/10,keyH=60,keysY=226;
-    const Box focusedKey{contentX+ui.keyCol*(keyW+space),keysY+ui.keyRow*(keyH+space),keyW,keyH};
-    const auto keyGlow=follow(focusedKey);
-    for(unsigned r=0;r<consoleKeyboard::rows;++r)for(unsigned c=0;c<consoleKeyboard::cols;++c) {
-        const bool on=ui.keyRow==r&&ui.keyCol==c;const Box b{contentX+c*(keyW+space),keysY+r*(keyH+space),keyW,keyH};
-        const std::string_view label=consoleKeyboard::label(r,c);
-        const bool submitKey=label=="Search";
-        fill(b,tileRadius,on?accent:submitKey?accent.with(.18f):ink.with(.08f));
-        if(!on)stroke(b,tileRadius,1,submitKey?accent.with(.42f):ink.with(.08f));
-        text(label,{b.x,b.y,b.w,b.h-2},on?item_:label_,on?shell:submitKey?ownedText:ink,Align::center);
-    }
-    focusRing(keyGlow,tileRadius);
-    constexpr float labelY=506,rowY=552;
-    if(v.catalogLoading){text("Searching for "+quoted,{contentX,labelY,1200,40},item_,ink);skeleton(rowY,1,false);}
-    else if(v.catalogFailed)notice("Could not search",sentence(v.message),{{{Glyph::y},"Try again"}},620);
-    else if(!v.games.empty()) {
-        text("Results for "+quoted,{contentX,labelY,1100,40},item_,ink);
-        text("Move down to choose a game",{contentX+contentW-500,labelY,500,40},small_,muted,Align::right);
-        gameGrid(v,ui,false,rowY,false);
-    } else if(!v.searchQuery.empty())notice("Nothing found for "+quoted,"Check the spelling, or try a shorter part of the name.",{},640);
-    else notice("Find any game on GeForce NOW","Matching games appear here. Those you already own are marked.",{},640);
 }
 void Interface::settings(const Snapshot& v,unsigned selected) {
-    constexpr float rowH=56,listW=1072;
+    constexpr float rowH=48,listW=1072;
     const auto rows=opennow::settingRows(v.preferences,v.limits,v.regions);
     const auto heading=[](unsigned row)->const char*{return row==static_cast<unsigned>(opennow::Setting::preset)?"Picture":row==static_cast<unsigned>(opennow::Setting::sync)?"While playing":row==static_cast<unsigned>(opennow::Setting::deadzone)?"Controller":nullptr;};
     std::vector<float> at;float y=132;
-    for(unsigned i=0;i<rows.size();++i){if(heading(i))y+=i?52.f:50.f;at.push_back(y);y+=rowH;}
+    for(unsigned i=0;i<rows.size();++i){if(heading(i))y+=i?42.f:42.f;at.push_back(y);y+=rowH;}
     const auto focus=follow({contentX,at[std::min<std::size_t>(selected,at.size()-1)],listW,rowH-4});
     fill(focus,tileRadius,ink.with(.11f));focusRing(focus,tileRadius);
     for(unsigned i=0;i<rows.size();++i) {
-        if(const char* name=heading(i))text(name,{contentX+20,at[i]-44,600,38},strongSmall_,accent.with(.85f));
+        if(const char* name=heading(i))text(name,{contentX+20,at[i]-36,600,32},strongSmall_,accent.with(.85f));
         const bool on=i==selected;const float middle=at[i]+rowH/2-2,end=contentX+listW-(on?56.f:20.f);
         text(rows[i].name,{contentX+20,at[i],380,rowH-6},on?item_:label_,ink);
         text(rows[i].value,{contentX+410,at[i],end-contentX-410,rowH-6},on?item_:label_,on?ink:muted,Align::right);
@@ -684,14 +718,15 @@ void Interface::settings(const Snapshot& v,unsigned selected) {
     text(rows[std::min<std::size_t>(selected,rows.size()-1)].name,{x,182,w,48},title_,ink);
     text(opennow::settingHelp(setting,v.preferences,v.limits),{x,240,w,200},body_,ink);
     text(opennow::appliesInGame(setting)?"Changes right away, even during a game.":"Applies to the next game you start.",{x,446,w,64},note_,ownedText);
-    line(x,536,x+w,536,1.5f,ink.with(.14f));
-    float factY=560;const auto fact=[&](const char* name,const std::string& value) {
-        if(value.empty())return;text(name,{x,factY,170,40},small_,muted);text(value,{x+174,factY,w-174,40},small_,ink);factY+=48;
+    line(x,530,x+w,530,1.5f,ink.with(.14f));
+    float factY=552;const auto fact=[&](const char* name,const std::string& value) {
+        if(value.empty())return;text(name,{x,factY,170,38},small_,muted);text(value,{x+174,factY,w-174,38},small_,ink);factY+=44;
     };
     const auto& plan=v.limits.plan;const auto& device=v.limits.device;
     fact("Console",opennow::consoleName(device.console));
     fact("HDMI output",output(device));
     fact("120 Hz modes",device.display4k120?"Up to 4K":device.display120?"Below 4K":"Not reported by Xbox");
+    fact("HDR10",device.outputHdr?"Active":device.displayHdr?"Supported":"Not reported by Xbox");
     fact("Membership",opennow::planName(plan));
     if(plan.loaded)fact("Play time",plan.unlimited?"Unlimited":plan.remainingMinutes>=0?number(plan.remainingMinutes/60)+" h "+number(plan.remainingMinutes%60)+" min left":"");
     const auto* region=dataCenter(v);
@@ -701,7 +736,7 @@ void Interface::details(const Snapshot& v,unsigned selected,unsigned storeFocus)
     if(selected>=v.games.size())return;
     const auto& game=v.games[selected];
     std::vector<opennow::StoreVariant> stores=game.stores;
-    if(stores.empty())stores.push_back({selected,game.store,game.owned});
+    if(stores.empty())stores.push_back({selected,"",game.store,game.owned,false});
     const unsigned active=std::min<unsigned>(storeFocus,static_cast<unsigned>(stores.size())-1);
     constexpr float edge=16,w=1120,artW=w-2*edge,artH=artW*9/16,h=edge+artH+246,x=(W-w)/2,y=(H-h)/2,inner=w-96,below=y+edge+artH;
     dim(.72f);open({x,y,w,h});
@@ -711,9 +746,10 @@ void Interface::details(const Snapshot& v,unsigned selected,unsigned storeFocus)
     if(!bitmap)bitmap=find(game.art,&opacity);
     if(!bitmap||opacity<1)fill(art,tileRadius,surface);
     if(bitmap)artwork(bitmap,art,tileRadius,opacity);
-    text(game.title,{x+48,below+16,inner,54},headline_,ink);
+    if(game.favorite)star(x+w-62,below+42,14,accent,true);
+    text(game.title,{x+48,below+16,inner-(game.favorite?48.f:0.f),54},headline_,ink);
     text(stores.size()>1?"Choose store to launch from":"Store",{x+48,below+72,420,30},small_,muted);
-    text("Plays in "+::picture(v.preferences)+", up to "+number(v.preferences.mbps)+" Mb/s",{x+48,below+72,inner,30},small_,muted,Align::right);
+    text("Plays in "+::picture(v.preferences,v.limits.device)+", up to "+number(v.preferences.mbps)+" Mb/s",{x+48,below+72,inner,30},small_,muted,Align::right);
     constexpr float pillGap=14,pillH=52,pillY=110;
     std::vector<float> widths;widths.reserve(stores.size());float totalW=0;
     for(const auto& s:stores) {
@@ -750,7 +786,7 @@ void Interface::details(const Snapshot& v,unsigned selected,unsigned storeFocus)
     } else {
         text("Requires ownership on "+chosen.store,{x+48,below+190,620,40},small_,muted);
     }
-    hints({{{Glyph::a},"Play"},{{Glyph::b},"Back"}},x+w-48,below+210,Align::right);
+    hints({{{Glyph::a},"Play"},{{Glyph::y},game.favorite?"Unfavorite":"Favorite"},{{Glyph::b},"Back"}},x+w-48,below+210,Align::right);
     close();
 }
 void Interface::account(const Snapshot& v,unsigned focus) {
@@ -860,7 +896,7 @@ void Interface::quickMenu(const Snapshot& v,const UiState& ui) {
             }
         }
         if(static_cast<QuickRow>(ui.quickRow)==QuickRow::sync)text(opennow::settingHelp(opennow::Setting::sync,v.preferences,v.limits),{x+42,y+664,inner,150},note_,muted);
-        const auto stream=std::to_string(v.streamHeight)+"p at "+std::to_string(v.streamFps)+" FPS";
+        const auto stream=(v.streamHeight==2160?"4K":std::to_string(v.streamHeight)+"p")+" at "+std::to_string(v.streamFps)+" FPS"+(v.hdrActive?" HDR":"");
         if(v.streamHeight)text("Stream    "+stream,{x+42,y+816,inner,40},small_,ink);
         text("HDMI       "+output(v.limits.device),{x+42,y+858,inner,40},small_,muted);
         hints({{{Glyph::a},"Select"},{{Glyph::b},"Back to the game"}},x+40,y+h-50);
