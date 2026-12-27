@@ -6,16 +6,12 @@
 #include "random.hpp"
 #include "secure_store.hpp"
 #include "stream/stream.hpp"
-#include "vendor/cJSON.h"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -133,7 +129,6 @@ struct App::Worker {
     bool libraryLoaded=false,browseLoaded=false,searchLoaded=false,favoritesLoaded=false,cleanupPending=false;
     CatalogMode catalogMode=CatalogMode::library;
     std::string searchQuery;
-    std::vector<LibraryItem> favorites;std::uint64_t favoritesRevision=1;
     std::string recordedId,recordedControl;bool nativeSeat=false;
     SuspendedSession suspended;
     std::vector<StreamSettings> nativeFailed; // modes that fell back since the app started
@@ -163,110 +158,22 @@ struct App::Worker {
         view.catalogLoading=true;view.catalogFailed=false;view.message.clear();view.games.clear();gamesShown=noGames;
     }
     CatalogSource activeSource() const noexcept {
-        return catalogMode==CatalogMode::library?CatalogSource::library:catalogMode==CatalogMode::search?CatalogSource::search:CatalogSource::browse;
+        return catalogMode==CatalogMode::favorites?CatalogSource::favorites:catalogMode==CatalogMode::library?CatalogSource::library:catalogMode==CatalogMode::search?CatalogSource::search:CatalogSource::browse;
     }
     const CloudView& activeCatalog() const noexcept {
-        return catalogMode==CatalogMode::library?cloud.library():catalogMode==CatalogMode::search?cloud.searchView():cloud.view();
-    }
-    bool isFavorite(const std::string& title) const noexcept {
-        return std::any_of(favorites.begin(),favorites.end(),[&](const LibraryItem& f){return f.title==title;});
-    }
-    void loadFavorites() {
-        favoritesLoaded=true;favorites.clear();
-        const char* path=opennow_storage_file("favorites.json");
-        std::ifstream file(path);if(!file)return;
-        std::ostringstream ss;ss<<file.rdbuf();const std::string text=ss.str();
-        if(text.empty()||text.size()>2*1024*1024)return;
-        cJSON* root=cJSON_ParseWithLengthOpts(text.c_str(),text.size()+1,nullptr,true);
-        if(!cJSON_IsObject(root)){cJSON_Delete(root);return;}
-        const cJSON* owner=cJSON_GetObjectItemCaseSensitive(root,"owner");
-        if(cJSON_IsString(owner)&&*login.userId()&&std::strcmp(owner->valuestring,login.userId())){cJSON_Delete(root);return;}
-        const cJSON* items=cJSON_GetObjectItemCaseSensitive(root,"items");
-        const cJSON* it=nullptr;
-        cJSON_ArrayForEach(it,items) {
-            const cJSON* t=cJSON_GetObjectItemCaseSensitive(it,"title");
-            if(!cJSON_IsString(t)||!*t->valuestring)continue;
-            LibraryItem entry;entry.title=t->valuestring;entry.favorite=true;
-            if(const auto* a=cJSON_GetObjectItemCaseSensitive(it,"art");cJSON_IsString(a))entry.art=a->valuestring;
-            if(const auto* h=cJSON_GetObjectItemCaseSensitive(it,"hero");cJSON_IsString(h))entry.hero=h->valuestring;
-            if(const auto* o=cJSON_GetObjectItemCaseSensitive(it,"owned");cJSON_IsBool(o))entry.owned=cJSON_IsTrue(o);
-            const cJSON* st=nullptr;
-            cJSON_ArrayForEach(st,cJSON_GetObjectItemCaseSensitive(it,"stores")) {
-                const auto* sid=cJSON_GetObjectItemCaseSensitive(st,"id");
-                const auto* sname=cJSON_GetObjectItemCaseSensitive(st,"store");
-                if(!cJSON_IsString(sid)||!*sid->valuestring||!cJSON_IsString(sname)||!*sname->valuestring)continue;
-                StoreVariant sv;sv.id=sid->valuestring;sv.store=sname->valuestring;
-                if(const auto* so=cJSON_GetObjectItemCaseSensitive(st,"owned");cJSON_IsBool(so))sv.owned=cJSON_IsTrue(so);
-                if(const auto* sp=cJSON_GetObjectItemCaseSensitive(st,"persist");cJSON_IsBool(sp))sv.supportsPersistence=cJSON_IsTrue(sp);
-                entry.stores.push_back(std::move(sv));
-            }
-            if(!entry.stores.empty()){entry.store=entry.stores.front().store;favorites.push_back(std::move(entry));}
-        }
-        cJSON_Delete(root);++favoritesRevision;
-    }
-    void saveFavorites() noexcept try {
-        cJSON* root=cJSON_CreateObject();
-        cJSON_AddStringToObject(root,"owner",login.userId());
-        cJSON* items=cJSON_AddArrayToObject(root,"items");
-        for(const auto& f:favorites) {
-            cJSON* obj=cJSON_CreateObject();
-            cJSON_AddStringToObject(obj,"title",f.title.c_str());
-            cJSON_AddStringToObject(obj,"art",f.art.c_str());
-            cJSON_AddStringToObject(obj,"hero",f.hero.c_str());
-            cJSON_AddBoolToObject(obj,"owned",f.owned);
-            cJSON* stores=cJSON_AddArrayToObject(obj,"stores");
-            for(const auto& s:f.stores) {
-                cJSON* so=cJSON_CreateObject();
-                cJSON_AddStringToObject(so,"id",s.id.c_str());
-                cJSON_AddStringToObject(so,"store",s.store.c_str());
-                cJSON_AddBoolToObject(so,"owned",s.owned);
-                cJSON_AddBoolToObject(so,"persist",s.supportsPersistence);
-                cJSON_AddItemToArray(stores,so);
-            }
-            cJSON_AddItemToArray(items,obj);
-        }
-        char* text=cJSON_PrintUnformatted(root);cJSON_Delete(root);
-        if(!text)return;
-        const std::string path=opennow_storage_file("favorites.json"),tmp=path+".tmp";
-        {std::ofstream file(tmp,std::ios::trunc);file<<text;file.close();}
-        cJSON_free(text);
-        std::error_code ec;std::filesystem::rename(tmp,path,ec);
-    } catch(...) {}
-    void syncFavoritesFrom(const std::vector<LibraryItem>& shown) {
-        bool dirty=false;
-        for(auto& fav:favorites) {
-            const auto it=std::find_if(shown.begin(),shown.end(),[&](const LibraryItem& g){return g.title==fav.title;});
-            if(it==shown.end())continue;
-            if(!it->art.empty()&&fav.art!=it->art){fav.art=it->art;dirty=true;}
-            if(!it->hero.empty()&&fav.hero!=it->hero){fav.hero=it->hero;dirty=true;}
-            if(it->owned&&!fav.owned){fav.owned=true;dirty=true;}
-            for(const auto& sv:it->stores) {
-                if(sv.id.empty())continue;
-                auto match=std::find_if(fav.stores.begin(),fav.stores.end(),[&](const StoreVariant& e){return e.store==sv.store;});
-                if(match==fav.stores.end()){fav.stores.push_back(sv);dirty=true;}
-                else if(match->id!=sv.id||(sv.owned&&!match->owned)||match->supportsPersistence!=sv.supportsPersistence) {
-                    match->id=sv.id;match->owned=match->owned||sv.owned;match->supportsPersistence=sv.supportsPersistence;dirty=true;
-                }
-            }
-            std::stable_sort(fav.stores.begin(),fav.stores.end(),[](const StoreVariant& a,const StoreVariant& b){return a.owned&&!b.owned;});
-            if(!fav.stores.empty())fav.store=fav.stores.front().store;
-        }
-        if(dirty){++favoritesRevision;saveFavorites();}
-    }
-    static Game gameFromFavorite(const LibraryItem& item,unsigned storeIndex) {
-        Game g{};
-        const auto& sv=item.stores[storeIndex];
-        std::snprintf(g.id,sizeof(g.id),"%s",sv.id.c_str());
-        std::snprintf(g.title,sizeof(g.title),"%s",item.title.c_str());
-        std::snprintf(g.store,sizeof(g.store),"%s",sv.store.c_str());
-        std::snprintf(g.art,sizeof(g.art),"%s",item.art.c_str());
-        std::snprintf(g.hero,sizeof(g.hero),"%s",item.hero.c_str());
-        g.owned=sv.owned;g.supportsPersistence=sv.supportsPersistence;
-        return g;
+        return catalogMode==CatalogMode::favorites?cloud.favorites():catalogMode==CatalogMode::library?cloud.library():catalogMode==CatalogMode::search?cloud.searchView():cloud.view();
     }
     void finishCatalog(bool finished,const CloudView& catalog,const char* fallback) {
         catalogError.clear();
         if(finished&&catalog.state!=CloudState::catalog)catalogError=*catalog.message?catalog.message:fallback;
+    }
+    void loadFavorites() {
+        const bool finished=interruptibly([&]{
+            cloud.selectRegion(preferences.region.c_str());
+            cloud.loadFavorites(login.cloudToken(),device);
+        });
+        favoritesLoaded=true;
+        finishCatalog(finished,cloud.favorites(),"GeForce NOW did not return your favorites");
     }
     void loadLibrary(unsigned page,int direction) {
         if(!libraryLoaded)show(Screen::loading,"Loading your games...");
@@ -383,7 +290,6 @@ struct App::Worker {
         // session for its owner to clean up after re-authenticating.
         nativeSeat=false;suspended={};stream.stop();cloud.reset();http.clearCloudOrigins();
         libraryLoaded=browseLoaded=searchLoaded=favoritesLoaded=cleanupPending=false;
-        favorites.clear();++favoritesRevision;
         catalogMode=CatalogMode::library;searchQuery.clear();
         recordedId.clear();recordedControl.clear();
         limits.plan={};planDue=0;failure.clear();catalogError.clear();stats.clear();shownFps=-1;receivedMbps=-1;
@@ -570,17 +476,6 @@ struct App::Worker {
             if(authenticated&&idle&&failure.empty()&&c.value>=0) {
                 Preferences use=preferences;constrain(use,limits);
                 const auto settings=streamSettings(use,limits.device);
-                if(catalogMode==CatalogMode::favorites) {
-                    const auto idx=static_cast<std::size_t>(c.value);
-                    if(idx<favorites.size()&&favorites[idx].title==c.item.title&&c.storeIndex<favorites[idx].stores.size()) {
-                        const Game g=gameFromFavorite(favorites[idx],c.storeIndex);
-                        char note[144];std::snprintf(note,sizeof(note),"LAUNCH favorite %dp%d %s%s %d Mb/s region=%s",use.height,use.fps,usesHevc(use,limits.device)?"HEVC":"H.264",settings.hdr()?" HDR":"",use.mbps,use.region.empty()?"auto":"manual");
-                        opennow_media_note(note);cloud.selectRegion(use.region.c_str());
-                        if(settings.engine==StreamEngine::webrtc||nativeFailedBefore(settings)||launchNative(g,settings))
-                            cloud.launchGame(g,login.cloudToken(),device,clockUs()/1000000,settings,2);
-                    }
-                    break;
-                }
                 const auto& catalog=activeCatalog();
                 if(catalog.state==CloudState::catalog) {
                     unsigned entryIndex=static_cast<unsigned>(c.value);
@@ -601,27 +496,40 @@ struct App::Worker {
             break;
         case Kind::favorite:
             if(authenticated&&!c.item.title.empty()) {
-                auto it=std::find_if(favorites.begin(),favorites.end(),[&](const LibraryItem& f){return f.title==c.item.title;});
-                if(it!=favorites.end()) {
-                    favorites.erase(it);
-                } else {
-                    LibraryItem add=c.item;add.favorite=true;
-                    // Fill missing store variant IDs from the active catalog when toggling from a live list.
-                    if(catalogMode!=CatalogMode::favorites) {
-                        const auto& cat=activeCatalog();
-                        if(cat.state==CloudState::catalog) {
-                            for(auto& sv:add.stores) {
-                                if(sv.id.empty()&&sv.catalogIndex<cat.count&&cat.games[sv.catalogIndex].title==add.title) {
-                                    sv.id=cat.games[sv.catalogIndex].id;
-                                    sv.supportsPersistence=cat.games[sv.catalogIndex].supportsPersistence;
-                                }
-                            }
-                        }
+                const bool wantFavorite=c.value!=0;
+                std::string appId=c.item.appId;
+                Game variants[16]{};unsigned variantCount=0;
+                const auto collectFrom=[&](const CloudView& cv){
+                    if(cv.state!=CloudState::catalog)return;
+                    for(unsigned i=0;i<cv.count&&variantCount<16;++i) {
+                        const auto& g=cv.games[i];
+                        const bool match=!appId.empty()?*g.appId&&appId==g.appId:c.item.title==g.title;
+                        if(!match)continue;
+                        if(appId.empty()&&*g.appId)appId=g.appId;
+                        variants[variantCount++]=g;
                     }
-                    std::erase_if(add.stores,[](const StoreVariant& sv){return sv.id.empty();});
-                    if(!add.stores.empty()){add.store=add.stores.front().store;favorites.insert(favorites.begin(),std::move(add));}
+                };
+                collectFrom(activeCatalog());
+                if(!variantCount)for(const CloudView* cv:{&cloud.library(),&cloud.view(),&cloud.searchView(),&cloud.favorites()}) {
+                    collectFrom(*cv);
+                    if(variantCount)break;
                 }
-                ++favoritesRevision;saveFavorites();
+                if(!variantCount&&!appId.empty()) {
+                    for(const auto& sv:c.item.stores) {
+                        if(sv.id.empty()||variantCount==16)continue;
+                        auto& g=variants[variantCount++];
+                        std::snprintf(g.id,sizeof(g.id),"%s",sv.id.c_str());
+                        std::snprintf(g.appId,sizeof(g.appId),"%s",appId.c_str());
+                        std::snprintf(g.title,sizeof(g.title),"%s",c.item.title.c_str());
+                        std::snprintf(g.store,sizeof(g.store),"%s",sv.store.c_str());
+                        std::snprintf(g.art,sizeof(g.art),"%s",c.item.art.c_str());
+                        std::snprintf(g.hero,sizeof(g.hero),"%s",c.item.hero.c_str());
+                        g.owned=sv.owned;g.selected=sv.selected;g.favorite=wantFavorite;g.supportsPersistence=sv.supportsPersistence;
+                    }
+                }
+                if(appId.empty()||!cloud.setFavorite(appId.c_str(),wantFavorite,login.cloudToken(),device,variants,variantCount)) {
+                    opennow_media_note("FAVORITE update failed");
+                }
                 std::lock_guard g(lock);gamesShown=noGames;
             }
             break;
@@ -642,7 +550,7 @@ struct App::Worker {
                 const auto nextMode=static_cast<CatalogMode>(c.value);catalogError.clear();
                 catalogMode=nextMode;
                 if(catalogMode==CatalogMode::favorites) {
-                    if(!favoritesLoaded)loadFavorites();
+                    if(!favoritesLoaded||cloud.favorites().state!=CloudState::catalog)loadFavorites();
                 } else if(catalogMode==CatalogMode::library) {
                     if(!libraryLoaded||cloud.library().state!=CloudState::catalog)loadLibrary(0,1);
                 } else if(catalogMode==CatalogMode::browse) {
@@ -661,7 +569,7 @@ struct App::Worker {
             break;
         case Kind::refresh:
             if(authenticated&&idle&&failure.empty()) {
-                if(catalogMode==CatalogMode::favorites){loadFavorites();}
+                if(catalogMode==CatalogMode::favorites)loadFavorites();
                 else if(catalogMode==CatalogMode::library)loadLibrary(cloud.library().page,1);
                 else if(catalogMode==CatalogMode::browse){browseLoaded=false;loadBrowse(0,1);}
                 else if(!searchQuery.empty())runSearch(searchQuery);
@@ -694,7 +602,9 @@ struct App::Worker {
             if(cloud.recoveryRequired())cloud.reset(); // a conflict with a session this app does not own
             cloud.dismissLaunchError();
             if(cloud.library().state!=CloudState::catalog)libraryLoaded=false;
-            if(catalogMode==CatalogMode::browse&&cloud.view().state!=CloudState::catalog){browseLoaded=false;loadBrowse(0,1);}
+            if(cloud.favorites().state!=CloudState::catalog)favoritesLoaded=false;
+            if(catalogMode==CatalogMode::favorites&&!favoritesLoaded)loadFavorites();
+            else if(catalogMode==CatalogMode::browse&&cloud.view().state!=CloudState::catalog){browseLoaded=false;loadBrowse(0,1);}
             else if(catalogMode==CatalogMode::search&&!searchQuery.empty()&&cloud.searchView().state!=CloudState::catalog)runSearch(searchQuery);
             break;
         }
@@ -708,7 +618,6 @@ struct App::Worker {
         const bool wasAuthenticated=login.view().state==State::authenticated;
         login.tickAsync(now/1000000,request(),context(refreshHttp));
         if(login.view().state==State::authenticated) {
-            if(!favoritesLoaded)loadFavorites();
             if(cleanupPending&&now>=nextCleanup&&!stream.active()&&endSession())failure.clear();
             if(!libraryLoaded&&!cleanupPending){
                 if(!*cloud.session().id)endLeftover();
@@ -776,6 +685,7 @@ struct App::Worker {
         view.shownFps=shownFps;view.receivedMbps=receivedMbps;
         // A request still waiting for this thread has already changed what the user sees. Do not flash the old state back.
         const bool catalogPending=std::any_of(commands.begin(),commands.end(),isCatalog);
+        const bool favoritePending=std::any_of(commands.begin(),commands.end(),[](const Command& cmd){return cmd.kind==Kind::favorite;});
         if(!catalogPending){view.catalogMode=catalogMode;view.searchQuery=searchQuery;view.catalogLoading=view.catalogFailed=false;}
         if(!view.signedIn) {
             const bool waiting=l.state==State::waiting;
@@ -795,52 +705,59 @@ struct App::Worker {
         if(cleanupPending){view.screen=Screen::loading;view.message="Ending the previous game...";return;}
         if(stream.active()){view.games.clear();gamesShown=noGames;view.screen=media.frames?Screen::streaming:Screen::launching;view.message=stream.status();return;}
         if(*cloud.session().id||c.state==CloudState::starting||c.state==CloudState::queued){view.screen=Screen::launching;view.message=c.message;return;}
-        view.favoriteCount=static_cast<unsigned>(favorites.size());
-        if(catalogMode==CatalogMode::favorites) {
-            view.screen=Screen::library;view.title.clear();
-            if(catalogPending)return;
-            view.catalogFailed=false;view.message.clear();view.page=0;view.hasNext=false;
-            const std::uint64_t shown=favoritesRevision*8ull+static_cast<std::uint64_t>(CatalogMode::favorites);
-            if(shown==gamesShown)return;
-            gamesShown=shown;view.games=favorites;
-            for(auto& e:view.games)e.favorite=true;
-            return;
+        if(!favoritePending) {
+            unsigned favCount=0;
+            if(cloud.favorites().state==CloudState::catalog) {
+                const auto& favs=cloud.favorites();
+                for(unsigned i=0;i<favs.count;++i) {
+                    bool seen=false;
+                    for(unsigned j=0;j<i;++j) {
+                        if((*favs.games[i].appId&&!std::strcmp(favs.games[i].appId,favs.games[j].appId))||
+                           (!*favs.games[i].appId&&!std::strcmp(favs.games[i].title,favs.games[j].title))){seen=true;break;}
+                    }
+                    if(!seen)++favCount;
+                }
+            }
+            view.favoriteCount=favCount;
         }
         const auto& lib=activeCatalog();
         const bool idleSearch=catalogMode==CatalogMode::search&&searchQuery.empty();
         if(!idleSearch&&catalogError.empty()&&lib.state!=CloudState::catalog){view.screen=Screen::loading;view.message=lib.message;return;}
         view.screen=Screen::library;view.title.clear();
-        if(catalogPending)return;
+        if(catalogPending||favoritePending)return;
         if(idleSearch||!catalogError.empty()) {
             view.catalogFailed=!idleSearch;view.message=catalogError;
             view.page=0;view.hasNext=false;view.games.clear();gamesShown=noGames;return;
         }
         view.message.clear();view.page=lib.page;view.hasNext=lib.hasNext;
-        const std::uint64_t shown=(lib.revision*1024ull+(favoritesRevision&1023ull))*8ull+static_cast<std::uint64_t>(catalogMode);
+        const std::uint64_t shown=static_cast<std::uint64_t>(lib.revision)*8ull+static_cast<std::uint64_t>(catalogMode);
         if(shown==gamesShown)return;
         gamesShown=shown;view.games.clear();view.games.reserve(lib.count);
         for(unsigned i=0;i<lib.count;++i) {
             const auto& g=lib.games[i];
-            auto it=std::find_if(view.games.begin(),view.games.end(),[&](const LibraryItem& existing){return existing.title==g.title;});
+            auto it=std::find_if(view.games.begin(),view.games.end(),[&](const LibraryItem& existing){
+                return (*g.appId&&!existing.appId.empty())?(existing.appId==g.appId):(existing.title==g.title);
+            });
             if(it==view.games.end()) {
-                LibraryItem entry{g.title,g.store,g.art,g.hero,g.owned,isFavorite(g.title),{{i,g.id,g.store,g.owned,g.supportsPersistence}}};
+                LibraryItem entry{g.title,g.store,g.art,g.hero,g.owned,g.favorite,{{i,g.id,g.store,g.owned,g.supportsPersistence,g.selected}},g.appId};
                 view.games.push_back(std::move(entry));
             } else {
+                if(it->appId.empty()&&*g.appId)it->appId=g.appId;
                 if(it->art.empty()&&*g.art)it->art=g.art;
                 if(it->hero.empty()&&*g.hero)it->hero=g.hero;
                 if(g.owned)it->owned=true;
+                if(g.favorite)it->favorite=true;
                 auto same=std::find_if(it->stores.begin(),it->stores.end(),[&](const StoreVariant& s){return s.store==g.store;});
-                if(same==it->stores.end())it->stores.push_back({i,g.id,g.store,g.owned,g.supportsPersistence});
-                else if(g.owned&&!same->owned)*same={i,g.id,g.store,g.owned,g.supportsPersistence};
+                if(same==it->stores.end())it->stores.push_back({i,g.id,g.store,g.owned,g.supportsPersistence,g.selected});
+                else if((g.selected&&!same->selected)||(g.owned&&!same->owned))*same={i,g.id,g.store,g.owned,g.supportsPersistence,g.selected};
             }
         }
         for(auto& entry:view.games) {
-            std::stable_sort(entry.stores.begin(),entry.stores.end(),[](const StoreVariant& a,const StoreVariant& b){return a.owned&&!b.owned;});
+            std::stable_sort(entry.stores.begin(),entry.stores.end(),[](const StoreVariant& a,const StoreVariant& b){
+                if(a.selected!=b.selected)return a.selected;
+                return a.owned&&!b.owned;
+            });
             if(!entry.stores.empty())entry.store=entry.stores.front().store;
-        }
-        if(!favorites.empty()) {
-            auto snapshotGames=view.games;
-            syncFavoritesFrom(snapshotGames);
         }
     }
     void parkForBackground() {
@@ -944,19 +861,25 @@ void App::toggleFavorite(const LibraryItem& item) {
     auto& w=*worker_;
     {
         std::lock_guard g(w.lock);
-        bool removed=false;
+        bool wantFavorite=!item.favorite;
+        LibraryItem target=item;
         for(auto it=w.view.games.begin();it!=w.view.games.end();++it) {
-            if(it->title!=item.title)continue;
-            if(it->favorite) {
-                it->favorite=false;removed=true;
-                if(w.view.catalogMode==CatalogMode::favorites){w.view.games.erase(it);break;}
-            } else {
+            const bool match=(!item.appId.empty()&&!it->appId.empty())?(it->appId==item.appId):(it->title==item.title);
+            if(!match)continue;
+            wantFavorite=!it->favorite;
+            if(target.appId.empty())target.appId=it->appId;
+            if(target.stores.empty())target.stores=it->stores;
+            if(wantFavorite) {
                 it->favorite=true;
+            } else {
+                it->favorite=false;
+                if(w.view.catalogMode==CatalogMode::favorites){w.view.games.erase(it);break;}
             }
+            break;
         }
-        if(removed&&w.view.favoriteCount>0)--w.view.favoriteCount;
-        else if(!removed)++w.view.favoriteCount;
-        w.commands.push_back({Worker::Kind::favorite,0,{},item});
+        if(!wantFavorite&&w.view.favoriteCount>0)--w.view.favoriteCount;
+        else if(wantFavorite)++w.view.favoriteCount;
+        w.commands.push_back({Worker::Kind::favorite,wantFavorite?1:0,{},std::move(target)});
     }
     w.wake.signal();w.wakeCv.notify_one();
 }

@@ -323,10 +323,127 @@ void preferences(const std::string& root) {
     CHECK(loadPreferences(path.c_str(),x)==first);
     std::remove(path.c_str());CHECK(loadPreferences(path.c_str(),x)==first);
 }
+void catalogAndFavorites() {
+    CHECK(ownedLibraryStatus("MANUAL")&&ownedLibraryStatus("PLATFORM_SYNC")&&ownedLibraryStatus("IN_LIBRARY"));
+    CHECK(ownedLibraryStatus("OWNED")&&ownedLibraryStatus("PARTIAL_OWNED")&&ownedLibraryStatus("SELECTED"));
+    CHECK(!ownedLibraryStatus("")&&!ownedLibraryStatus("NOT_OWNED")&&!ownedLibraryStatus("NONE")&&!ownedLibraryStatus("UNKNOWN"));
+    // parseCatalog extracts appId, library.favorited, selected variant, and KEY_IMAGE/MARQUEE_HERO_IMAGE fallbacks.
+    {
+        std::string body=R"({"data":{"apps":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"items":[
+            {"id":"app-100","title":"Starfield","library":{"favorited":true},
+             "images":{"KEY_IMAGE":"https://img.nvidiagrid.net/apps/s/key.jpg","MARQUEE_HERO_IMAGE":"https://img.nvidiagrid.net/apps/s/marquee.jpg"},
+             "variants":[
+                {"id":"1001","appStore":"Steam","gfn":{"library":{"status":"NOT_OWNED","selected":false}}},
+                {"id":"1002","appStore":"Xbox","gfn":{"library":{"status":"PLATFORM_SYNC","selected":true}}}
+             ]}
+        ]}}})";
+        Response r{200,body.data(),body.size()};
+        CloudView lib{},all{};char cur1[128]{},cur2[128]{};
+        CHECK(parseCatalog(r,lib,cur1,sizeof(cur1),true));
+        CHECK(lib.count==1&&std::string_view(lib.games[0].id)=="1002"&&std::string_view(lib.games[0].appId)=="app-100");
+        CHECK(lib.games[0].owned&&lib.games[0].selected&&lib.games[0].favorite);
+        CHECK(std::string_view(lib.games[0].art)=="https://img.nvidiagrid.net/apps/s/key.jpg");
+        CHECK(std::string_view(lib.games[0].hero)=="https://img.nvidiagrid.net/apps/s/marquee.jpg");
+        CHECK(lib.hasNext&&std::string_view(cur1)=="c1");
+        CHECK(parseCatalog(r,all,cur2,sizeof(cur2),false));
+        CHECK(all.count==2&&!all.games[0].owned&&all.games[0].favorite&&all.games[1].owned&&all.games[1].selected);
+    }
+    // parseFavorites parses FAVORITES panel GameItems, skips other typenames/panels, deduplicates across sections, and accepts empty panels.
+    {
+        std::string body=R"({"data":{"panels":[
+            {"id":"p0","name":"MAIN","sections":[{"id":"s0","title":"Main","items":[
+                {"__typename":"GameItem","app":{"id":"app-other","title":"Ignored","variants":[{"id":"99","appStore":"Steam"}]}}
+            ]}]},
+            {"id":"p1","name":"FAVORITES","sections":[
+                {"id":"s1","title":"Favorites","items":[
+                    {"__typename":"MarketingItem","id":"promo"},
+                    {"__typename":"GameItem","app":{"id":"app-fav","title":"Hades II",
+                        "images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/h/box.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/h/hero.jpg"},
+                        "variants":[
+                            {"id":"2001","appStore":"Steam","gfn":{"library":{"status":"MANUAL","selected":true}}},
+                            {"id":"2002","appStore":"Epic Games Store","gfn":{"library":{"status":"NOT_OWNED","selected":false}}}
+                        ]}}
+                ]},
+                {"id":"s2","title":"More","items":[
+                    {"__typename":"GameItem","app":{"id":"app-fav","title":"Hades II",
+                        "variants":[{"id":"2001","appStore":"Steam","gfn":{"library":{"status":"MANUAL","selected":true}}}]}}
+                ]}
+            ]}
+        ]}})";
+        Response r{200,body.data(),body.size()};
+        CloudView fav{};
+        CHECK(parseFavorites(r,fav)&&fav.state==CloudState::catalog&&!fav.hasNext&&fav.count==2);
+        CHECK(std::string_view(fav.games[0].appId)=="app-fav"&&std::string_view(fav.games[0].id)=="2001"&&fav.games[0].owned&&fav.games[0].selected&&fav.games[0].favorite);
+        CHECK(std::string_view(fav.games[1].id)=="2002"&&!fav.games[1].owned&&fav.games[1].favorite);
+        std::string empty=R"({"data":{"panels":[]}})";
+        Response re{200,empty.data(),empty.size()};
+        CHECK(parseFavorites(re,fav)&&fav.state==CloudState::catalog&&fav.count==0&&!fav.hasNext);
+        std::string err=R"({"errors":[{"message":"bad"}],"data":{"panels":[]}})";
+        Response rerr{200,err.data(),err.size()};
+        CHECK(!parseFavorites(rerr,fav));
+    }
+    // Cloud::loadFavorites, loadPage(library), and setFavorite send exact GraphQL operations and keep caches synced.
+    {
+        struct Mock {
+            std::string reply,lastQuery,lastFavAppId;
+            bool sawLibraryFilter=false,sawFavoritesPanel=false,failMutation=false,mismatchId=false;
+            static Response request(void* ctx,const char*,const char* url,const char* body,const char*,const char*) {
+                auto& m=*static_cast<Mock*>(ctx);
+                auto json=[&](std::string text,long status=200){m.reply=std::move(text);return Response{status,m.reply.data(),m.reply.size()};};
+                const std::string_view u(url),b(body?body:"");
+                if(u.ends_with("/serviceUrls"))return json(R"({"gfnServiceInfo":{"gfnServiceEndpoints":[{"idpId":"PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg","streamingServiceUrl":"https://test.geforcenow.com/"}]}})");
+                if(u.ends_with("/serverInfo"))return json(R"({"requestStatus":{"statusCode":1,"serverId":"NP-TEST-01"}})");
+                if(u.ends_with("/graphql")) {
+                    m.lastQuery=std::string(b);
+                    if(b.find("GetLibraryApps")!=b.npos) {
+                        m.sawLibraryFilter=b.find(R"("notEquals":"NOT_OWNED")")!=b.npos&&b.find("library{favorited}")!=b.npos;
+                        return json(R"({"data":{"apps":{"pageInfo":{"hasNextPage":false,"endCursor":""},"items":[
+                            {"id":"app-lib","title":"Cyberpunk 2077","library":{"favorited":false},
+                             "variants":[{"id":"3001","appStore":"GOG","gfn":{"library":{"status":"MANUAL","selected":true}}}]}
+                        ]}}})");
+                    }
+                    if(b.find("GetGameSection")!=b.npos) {
+                        m.sawFavoritesPanel=b.find(R"("FAVORITES")")!=b.npos;
+                        return json(R"({"data":{"panels":[{"id":"fav","name":"FAVORITES","sections":[{"id":"s1","title":"Favorites","items":[
+                            {"__typename":"GameItem","app":{"id":"app-old","title":"Control","variants":[{"id":"4001","appStore":"Epic Games Store","gfn":{"library":{"status":"PLATFORM_SYNC","selected":true}}}]}}
+                        ]}]}]}})");
+                    }
+                    if(b.find("AddFavoriteApp")!=b.npos) {
+                        if(m.failMutation)return json(R"({"errors":[{"message":"denied"}]})");
+                        m.lastFavAppId=b.find("app-lib")!=b.npos?"app-lib":"other";
+                        return json(m.mismatchId?R"({"data":{"addFavoriteApp":{"app":{"id":"wrong-id"}}}})":R"({"data":{"addFavoriteApp":{"app":{"id":"app-lib"}}}})");
+                    }
+                    if(b.find("RemoveFavoriteApp")!=b.npos) {
+                        if(m.failMutation)return {503};
+                        return json(R"({"data":{"removeFavoriteApp":{"app":{"id":"app-lib"}}}})");
+                    }
+                }
+                return {404};
+            }
+        } mock;
+        Cloud cloud(Mock::request,&mock);
+        cloud.loadPage(CatalogSource::library,0,"jwt","dev");
+        CHECK(mock.sawLibraryFilter&&cloud.library().count==1&&!cloud.library().games[0].favorite);
+        cloud.loadFavorites("jwt","dev");
+        CHECK(mock.sawFavoritesPanel&&cloud.favorites().count==1&&std::string_view(cloud.favorites().games[0].appId)=="app-old");
+        // Failed or mismatched mutation leaves caches unchanged.
+        mock.failMutation=true;
+        CHECK(!cloud.setFavorite("app-lib",true,"jwt","dev")&&!cloud.library().games[0].favorite&&cloud.favorites().count==1);
+        mock.failMutation=false;mock.mismatchId=true;
+        CHECK(!cloud.setFavorite("app-lib",true,"jwt","dev")&&!cloud.library().games[0].favorite&&cloud.favorites().count==1);
+        mock.mismatchId=false;
+        // Successful AddFavoriteApp updates both library_ and favorites_.
+        CHECK(cloud.setFavorite("app-lib",true,"jwt","dev")&&mock.lastFavAppId=="app-lib");
+        CHECK(cloud.library().games[0].favorite&&cloud.favorites().count==2&&std::string_view(cloud.favorites().games[0].appId)=="app-lib");
+        // Successful RemoveFavoriteApp removes from favorites_ and clears library_ flag.
+        CHECK(cloud.setFavorite("app-lib",false,"jwt","dev"));
+        CHECK(!cloud.library().games[0].favorite&&cloud.favorites().count==1&&std::string_view(cloud.favorites().games[0].appId)=="app-old");
+    }
+}
 int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    concurrentReplies();concurrentTls();signInRetries();libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);sockets();plan();lifecycle();
+    concurrentReplies();concurrentTls();signInRetries();libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);catalogAndFavorites();sockets();plan();lifecycle();
     std::puts("core tests passed");
 }

@@ -13,6 +13,8 @@
 #include <climits>
 #include <cmath>
 #include <ctime>
+#include <memory>
+#include <new>
 #include <string>
 #include <utility>
 namespace opennow {
@@ -270,17 +272,26 @@ void parseRegions(const cJSON* root,RegionList& out) noexcept {
         names=*end?end+1:end;
     }
 }
-#define OPENNOW_APP_FIELDS "pageInfo{hasNextPage endCursor}items{id title images{GAME_BOX_ART KEY_ART HERO_IMAGE TV_BANNER} variants{id appStore gfn{status features{__typename ... on GfnSubscriptionFeatureValue{key value} ... on GfnSubscriptionFeatureValueList{key values}} library{status}}}}"
+#define OPENNOW_APP_FIELDS "pageInfo{hasNextPage endCursor}items{id title library{favorited} images{GAME_BOX_ART KEY_IMAGE KEY_ART HERO_IMAGE MARQUEE_HERO_IMAGE TV_BANNER} variants{id appStore gfn{status features{__typename ... on GfnSubscriptionFeatureValue{key value} ... on GfnSubscriptionFeatureValueList{key values}} library{status selected}}}}"
 const char* searchQuery=R"(query GetSearchFilterResults($vpcId:String!,$locale:String!,$fetchCount:Int!,$cursor:String!,$searchString:String!,$filters:AppFilterFields!){apps(vpcId:$vpcId,language:$locale,orderBy:"itemMetadata.relevance:DESC,sortName:ASC",first:$fetchCount,after:$cursor,searchQuery:$searchString,filters:$filters){)" OPENNOW_APP_FIELDS "}}";
 const char* browseQuery=R"(query GetFilterBrowseResults($vpcId:String!,$locale:String!,$fetchCount:Int!,$cursor:String!,$filters:AppFilterFields!){apps(vpcId:$vpcId,language:$locale,orderBy:"itemMetadata.relevance:DESC,sortName:ASC",first:$fetchCount,after:$cursor,filters:$filters){)" OPENNOW_APP_FIELDS "}}";
-const char* libraryQuery=R"(query GetFilterBrowseResults($vpcId:String!,$locale:String!,$fetchCount:Int!,$cursor:String!,$filters:AppFilterFields!){apps(vpcId:$vpcId,language:$locale,orderBy:"variants.gfn.library.lastPlayedDate:DESC,computedValues.libraryAddedDate:DESC,sortName:ASC",first:$fetchCount,after:$cursor,filters:$filters){)" OPENNOW_APP_FIELDS "}}";
-const char* launchQuery=R"(query OpenNowGame($vpcId:String!,$locale:String!,$ids:[Int]!){apps(vpcId:$vpcId,language:$locale,variantIds:$ids){items{id title images{GAME_BOX_ART KEY_ART HERO_IMAGE TV_BANNER} gfn{playabilityState} variants{id appStore gfn{status library{status playStatus}}}}}})";
+const char* libraryQuery=R"(query GetLibraryApps($vpcId:String!,$locale:String!,$fetchCount:Int!,$cursor:String!,$filters:AppFilterFields!){apps(vpcId:$vpcId,language:$locale,orderBy:"variants.gfn.library.lastPlayedDate:DESC,computedValues.libraryAddedDate:DESC,sortName:ASC",first:$fetchCount,after:$cursor,filters:$filters){)" OPENNOW_APP_FIELDS "}}";
+const char* favoritesQuery=R"(query GetGameSection($vpcId:String!,$locale:String!,$panelNames:[String]!){panels(vpcId:$vpcId,language:$locale,names:$panelNames){id name sections{id title items{__typename ... on GameItem{app{id title images{GAME_BOX_ART KEY_IMAGE KEY_ART HERO_IMAGE MARQUEE_HERO_IMAGE TV_BANNER} variants{id appStore gfn{status features{__typename ... on GfnSubscriptionFeatureValue{key value} ... on GfnSubscriptionFeatureValueList{key values}} library{status selected}}}}}}}}})";
+const char* addFavoriteMutation=R"(mutation AddFavoriteApp($appId:String!,$locale:String!){addFavoriteApp(language:$locale,appId:$appId){app{id}}})";
+const char* removeFavoriteMutation=R"(mutation RemoveFavoriteApp($appId:String!,$locale:String!){removeFavoriteApp(language:$locale,appId:$appId){app{id}}})";
+const char* launchQuery=R"(query OpenNowGame($vpcId:String!,$locale:String!,$ids:[Int]!){apps(vpcId:$vpcId,language:$locale,variantIds:$ids){items{id title images{GAME_BOX_ART KEY_IMAGE KEY_ART HERO_IMAGE MARQUEE_HERO_IMAGE TV_BANNER} gfn{playabilityState} variants{id appStore gfn{status library{status selected playStatus}}}}}})";
 #undef OPENNOW_APP_FIELDS
 void pickArtwork(char* out,std::size_t capacity,const cJSON* images,std::initializer_list<const char*> keys) {
     out[0]=0;
     for(const char* key:keys)if(artworkUrl(str(images,key))&&put(out,capacity,str(images,key)))return;
 }
 bool safeId(const char* s) {if(!*s)return false;for(;*s;++s)if(!((*s>='a'&&*s<='z')||(*s>='A'&&*s<='Z')||(*s>='0'&&*s<='9')||*s=='-'||*s=='_'))return false;return true;}
+bool safeAppId(const char* s) {
+    if(!s||!*s)return false;
+    std::size_t n=0;
+    for(;s[n];++n)if(static_cast<unsigned char>(s[n])<=32||static_cast<unsigned char>(s[n])>=127)return false;
+    return n<sizeof(Game::appId);
+}
 // Rejects placeholders CloudMatch can send (".cloudmatchbeta.nvidiagrid.net", "0.0.0.0", "::") instead of dialing them.
 bool usableHost(const char* host) {
     char bare[256];const std::size_t length=std::strlen(host);
@@ -458,25 +469,95 @@ bool Cloud::fetchSubscription(const char* jwt,const char* device,const char* use
 bool parseCatalog(const Response& r,CloudView& out,char* cursor,std::size_t capacity,bool ownedOnly) noexcept {
     Json j(r);const auto* apps=obj(obj(j.p,"data"),"apps");const auto* items=obj(apps,"items");const auto* page=obj(apps,"pageInfo");
     if(r.status!=200||!cJSON_IsArray(items)||cJSON_GetArraySize(items)>60||!cJSON_IsBool(obj(page,"hasNextPage"))||cJSON_GetArraySize(obj(j.p,"errors")))return false;
-    CloudView parsed;parsed.state=CloudState::catalog;parsed.hasNext=cJSON_IsTrue(obj(page,"hasNextPage"));
-    if(parsed.hasNext&&(!*str(page,"endCursor")||!std::strcmp(cursor,str(page,"endCursor"))))return false;
+    std::unique_ptr<CloudView> parsed(new (std::nothrow) CloudView{});
+    if(!parsed)return false;
+    parsed->state=CloudState::catalog;parsed->hasNext=cJSON_IsTrue(obj(page,"hasNextPage"));
+    if(parsed->hasNext&&(!*str(page,"endCursor")||!std::strcmp(cursor,str(page,"endCursor"))))return false;
     if(!put(cursor,capacity,str(page,"endCursor")))return false;
     const cJSON* app; cJSON_ArrayForEach(app,items) {
+        const char* rawAppId=str(app,"id");
+        const bool hasAppId=safeAppId(rawAppId);
+        const bool favorited=cJSON_IsTrue(obj(obj(app,"library"),"favorited"));
         char art[sizeof(Game::art)],hero[sizeof(Game::hero)];
-        pickArtwork(art,sizeof(art),obj(app,"images"),{"GAME_BOX_ART","KEY_ART","HERO_IMAGE","TV_BANNER"});
-        pickArtwork(hero,sizeof(hero),obj(app,"images"),{"HERO_IMAGE","TV_BANNER","KEY_ART"});
+        pickArtwork(art,sizeof(art),obj(app,"images"),{"GAME_BOX_ART","KEY_IMAGE","KEY_ART","HERO_IMAGE","TV_BANNER"});
+        pickArtwork(hero,sizeof(hero),obj(app,"images"),{"HERO_IMAGE","MARQUEE_HERO_IMAGE","TV_BANNER","KEY_IMAGE","KEY_ART"});
         const cJSON* variant;cJSON_ArrayForEach(variant,obj(app,"variants")) {
-            if(parsed.count==catalogMaxVariants)break;
-            const bool owned=ownedLibraryStatus(str(obj(obj(variant,"gfn"),"library"),"status"));
+            if(parsed->count==catalogMaxVariants)break;
+            const auto* gfn=obj(variant,"gfn");
+            const auto* lib=obj(gfn,"library");
+            const char* status=str(lib,"status");
+            const bool selected=cJSON_IsTrue(obj(lib,"selected"));
+            const bool owned=ownedLibraryStatus(status)||(selected&&!*status);
             if(ownedOnly&&!owned)continue;
-            auto& game=parsed.games[parsed.count];
+            auto& game=parsed->games[parsed->count];
             if(!safeId(str(variant,"id"))||!copy(game.id,str(variant,"id"))||!copy(game.title,str(app,"title"))||!copy(game.store,str(variant,"appStore")))return false;
             if(!*game.title||!*game.store){game=Game{};continue;}
-            copy(game.art,art);copy(game.hero,hero);game.owned=owned;game.supportsPersistence=hasPersistence(obj(obj(variant,"gfn"),"features"));catalogHdr(obj(obj(variant,"gfn"),"features"),game);
-            ++parsed.count;
+            if(hasAppId)copy(game.appId,rawAppId);
+            copy(game.art,art);copy(game.hero,hero);game.owned=owned;game.selected=selected;game.favorite=favorited;
+            game.supportsPersistence=hasPersistence(obj(gfn,"features"));catalogHdr(obj(gfn,"features"),game);
+            ++parsed->count;
         }
     }
-    copy(parsed.message,parsed.count?"Choose a game and store":ownedOnly?"No games in your library":"No games found in this catalog page");out=parsed;return true;
+    copy(parsed->message,parsed->count?"Choose a game and store":ownedOnly?"No games in your library":"No games found in this catalog page");
+    out=*parsed;return true;
+}
+bool parseFavorites(const Response& r,CloudView& out) noexcept {
+    Json j(r);const auto* panels=obj(obj(j.p,"data"),"panels");
+    if(r.status!=200||!cJSON_IsArray(panels)||cJSON_GetArraySize(obj(j.p,"errors")))return false;
+    std::unique_ptr<CloudView> parsed(new (std::nothrow) CloudView{});
+    if(!parsed)return false;
+    parsed->state=CloudState::catalog;parsed->hasNext=false;parsed->page=0;
+    unsigned seenItems=0;
+    const cJSON* panel;cJSON_ArrayForEach(panel,panels) {
+        const char* panelName=str(panel,"name");
+        if(*panelName&&std::strcmp(panelName,"FAVORITES"))continue;
+        const cJSON* section;cJSON_ArrayForEach(section,obj(panel,"sections")) {
+            const cJSON* item;cJSON_ArrayForEach(item,obj(section,"items")) {
+                if(++seenItems>1000||parsed->count==catalogMaxVariants)break;
+                const char* type=str(item,"__typename");
+                if(*type&&std::strcmp(type,"GameItem"))continue;
+                const auto* app=obj(item,"app");
+                if(!cJSON_IsObject(app))continue;
+                const char* rawAppId=str(app,"id");
+                const bool hasAppId=safeAppId(rawAppId);
+                const char* title=str(app,"title");
+                if(!*title||std::strlen(title)>=sizeof(Game::title))continue;
+                const unsigned appStart=parsed->count;
+                bool duplicateApp=false;
+                for(unsigned i=0;i<appStart;++i) {
+                    if((hasAppId&&*parsed->games[i].appId&&!std::strcmp(parsed->games[i].appId,rawAppId))||
+                       (!hasAppId&&!std::strcmp(parsed->games[i].title,title))){duplicateApp=true;break;}
+                }
+                if(duplicateApp)continue;
+                char art[sizeof(Game::art)],hero[sizeof(Game::hero)];
+                pickArtwork(art,sizeof(art),obj(app,"images"),{"GAME_BOX_ART","KEY_IMAGE","KEY_ART","HERO_IMAGE","TV_BANNER"});
+                pickArtwork(hero,sizeof(hero),obj(app,"images"),{"HERO_IMAGE","MARQUEE_HERO_IMAGE","TV_BANNER","KEY_IMAGE","KEY_ART"});
+                const cJSON* variant;cJSON_ArrayForEach(variant,obj(app,"variants")) {
+                    if(parsed->count==catalogMaxVariants)break;
+                    const char* vid=str(variant,"id");
+                    const char* store=str(variant,"appStore");
+                    if(!safeId(vid)||!*store)continue;
+                    bool dupVariant=false;
+                    for(unsigned i=appStart;i<parsed->count;++i)if(!std::strcmp(parsed->games[i].id,vid)){dupVariant=true;break;}
+                    if(dupVariant)continue;
+                    auto& game=parsed->games[parsed->count];
+                    if(!copy(game.id,vid)||!copy(game.title,title)||!copy(game.store,store)){game=Game{};continue;}
+                    if(hasAppId)copy(game.appId,rawAppId);
+                    const auto* gfn=obj(variant,"gfn");
+                    const auto* lib=obj(gfn,"library");
+                    const char* status=str(lib,"status");
+                    const bool selected=cJSON_IsTrue(obj(lib,"selected"));
+                    copy(game.art,art);copy(game.hero,hero);
+                    game.owned=ownedLibraryStatus(status)||(selected&&!*status);
+                    game.selected=selected;game.favorite=true;
+                    game.supportsPersistence=hasPersistence(obj(gfn,"features"));catalogHdr(obj(gfn,"features"),game);
+                    ++parsed->count;
+                }
+            }
+        }
+    }
+    copy(parsed->message,parsed->count?"Choose a game and store":"No favorites yet");
+    out=*parsed;return true;
 }
 void Cloud::fail(const char* text) noexcept {view_.state=CloudState::failed;std::snprintf(view_.message,sizeof(view_.message),"%s",text);}
 void Cloud::failLaunch(const char* text) noexcept {fail(text);view_.launchError=true;view_.stopFailed=false;view_.notEntitled=false;}
@@ -494,8 +575,9 @@ void Cloud::clearSession() noexcept {
 void Cloud::reset() noexcept {
     clearSession();remote_={};remoteCount_=0;conflictUntil_=currentNow_=0;recoveryBlocked_=false;
     secureErase(remoteIds_,sizeof(remoteIds_));
-    const unsigned revision=view_.revision,libraryRevision=library_.revision,searchRevision=searchView_.revision;
-    view_={};library_={};searchView_={};view_.revision=revision;library_.revision=libraryRevision;searchView_.revision=searchRevision;
+    const unsigned revision=view_.revision,favoritesRevision=favorites_.revision,libraryRevision=library_.revision,searchRevision=searchView_.revision;
+    view_={};favorites_={};library_={};searchView_={};
+    view_.revision=revision;favorites_.revision=favoritesRevision;library_.revision=libraryRevision;searchView_.revision=searchRevision;
     base_[0]=allocationBase_[0]=vpc_[0]=search_[0]=0;
     network_={};secureErase(regionOrigins_,sizeof(regionOrigins_));
     for(auto& cursor:browseCursors_)cursor[0]=0;
@@ -514,9 +596,10 @@ bool Cloud::refreshRegions(const char* jwt,const char* device) noexcept {
     allocationBase_[0]=0;
     // Settings refresh reports errors only in network_, preserving catalog and
     // launch errors, selection, pagination and messages.
-    CloudView status;
-    if(!connect(jwt,device,status,true))return false;
-    return allocationEndpoint(jwt,device,status);
+    std::unique_ptr<CloudView> status(new (std::nothrow) CloudView{});
+    if(!status)return false;
+    if(!connect(jwt,device,*status,true))return false;
+    return allocationEndpoint(jwt,device,*status);
 }
 unsigned Cloud::measureRegions(const char* jwt,const char* device) noexcept {
     if(*session_.id||view_.state==CloudState::starting||view_.state==CloudState::queued||view_.state==CloudState::ready)return 0;
@@ -615,7 +698,122 @@ void Cloud::search(const char* jwt,const char* device,const char* query) noexcep
     if(!*search_)return;
     loadPage(CatalogSource::search,0,jwt,device);
 }
+void Cloud::loadFavorites(const char* jwt,const char* device) noexcept {
+    if(*session_.id)return;
+    const auto failTarget=[&](const char* text){favorites_.state=CloudState::failed;std::snprintf(favorites_.message,sizeof(favorites_.message),"%s",text);};
+    favorites_.state=CloudState::loading;
+    if(!connect(jwt,device,favorites_))return;
+    auto* root=cJSON_CreateObject();auto* vars=cJSON_AddObjectToObject(root,"variables");
+    cJSON_AddStringToObject(root,"query",favoritesQuery);
+    cJSON_AddStringToObject(vars,"vpcId",vpc_);cJSON_AddStringToObject(vars,"locale","en_US");
+    auto* names=cJSON_AddArrayToObject(vars,"panelNames");
+    cJSON_AddItemToArray(names,cJSON_CreateString("FAVORITES"));
+    char* body=cJSON_PrintUnformatted(root);cJSON_Delete(root);
+    if(!body){failTarget("Out of memory");return;}
+    auto r=request_(context_,"POST","https://games.geforce.com/graphql",body,jwt,device);cJSON_free(body);
+    if(r.error){failTarget(r.error);return;}
+    const unsigned revision=favorites_.revision;
+    const Game current=favorites_.current;
+    const int queuePosition=favorites_.queuePosition,setupStep=favorites_.setupStep;
+    if(!parseFavorites(r,favorites_)) {
+        char msg[128];std::snprintf(msg,sizeof(msg),"Favorites request failed (HTTP %ld)",r.status);
+        failTarget(msg);return;
+    }
+    favorites_.revision=revision+1;favorites_.page=0;favorites_.hasNext=false;favorites_.current=current;
+    favorites_.queuePosition=queuePosition;favorites_.setupStep=setupStep;
+    // Reflect freshly fetched server-side favorites in already-cached tabs.
+    for(CloudView* cv:{&library_,&view_,&searchView_}) {
+        if(cv->state!=CloudState::catalog)continue;
+        bool changed=false;
+        for(unsigned i=0;i<cv->count;++i) {
+            if(cv->games[i].favorite||!*cv->games[i].appId)continue;
+            for(unsigned j=0;j<favorites_.count;++j) {
+                if(!std::strcmp(cv->games[i].appId,favorites_.games[j].appId)){cv->games[i].favorite=true;changed=true;break;}
+            }
+        }
+        if(changed)++cv->revision;
+    }
+}
+void Cloud::syncFavorite(const char* appId,bool favorite,const Game* addedVariants,unsigned addedCount) noexcept {
+    if(!appId||!*appId)return;
+    for(CloudView* cv:{&library_,&view_,&searchView_}) {
+        if(cv->state!=CloudState::catalog)continue;
+        bool changed=false;
+        for(unsigned i=0;i<cv->count;++i) {
+            if(!std::strcmp(cv->games[i].appId,appId)&&cv->games[i].favorite!=favorite) {
+                cv->games[i].favorite=favorite;changed=true;
+            }
+        }
+        if(changed)++cv->revision;
+    }
+    if(favorites_.state!=CloudState::catalog)return;
+    if(!favorite) {
+        unsigned write=0;
+        for(unsigned i=0;i<favorites_.count;++i) {
+            if(std::strcmp(favorites_.games[i].appId,appId)!=0) {
+                if(write!=i)favorites_.games[write]=favorites_.games[i];
+                ++write;
+            }
+        }
+        if(write!=favorites_.count) {
+            for(unsigned i=write;i<favorites_.count;++i)favorites_.games[i]=Game{};
+            favorites_.count=write;
+            copy(favorites_.message,favorites_.count?"Choose a game and store":"No favorites yet");
+            ++favorites_.revision;
+        }
+        return;
+    }
+    for(unsigned i=0;i<favorites_.count;++i) {
+        if(!std::strcmp(favorites_.games[i].appId,appId)){favorites_.games[i].favorite=true;return;}
+    }
+    Game collected[16]{};unsigned count=0;
+    if(addedVariants&&addedCount) {
+        for(unsigned i=0;i<addedCount&&count<16;++i) {
+            if(!*addedVariants[i].id||!*addedVariants[i].title||!*addedVariants[i].store)continue;
+            collected[count]=addedVariants[i];copy(collected[count].appId,appId);collected[count].favorite=true;++count;
+        }
+    }
+    if(!count) {
+        for(const CloudView* cv:{&library_,&view_,&searchView_}) {
+            if(cv->state!=CloudState::catalog)continue;
+            for(unsigned i=0;i<cv->count&&count<16;++i) {
+                if(!std::strcmp(cv->games[i].appId,appId)){collected[count]=cv->games[i];collected[count].favorite=true;++count;}
+            }
+            if(count)break;
+        }
+    }
+    if(!count)return;
+    const unsigned insert=std::min(count,catalogMaxVariants);
+    const unsigned keep=std::min(favorites_.count,catalogMaxVariants-insert);
+    for(unsigned i=keep;i>0;--i)favorites_.games[i+insert-1]=favorites_.games[i-1];
+    for(unsigned i=0;i<insert;++i)favorites_.games[i]=collected[i];
+    favorites_.count=keep+insert;
+    copy(favorites_.message,"Choose a game and store");
+    ++favorites_.revision;
+}
+bool Cloud::setFavorite(const char* appId,bool favorite,const char* jwt,const char* device,const Game* addedVariants,unsigned addedCount) noexcept {
+    if(!safeAppId(appId)||!jwt||!*jwt)return false;
+    std::unique_ptr<CloudView> status(new (std::nothrow) CloudView{});
+    if(!status||!connect(jwt,device,*status))return false;
+    auto* root=cJSON_CreateObject();auto* vars=cJSON_AddObjectToObject(root,"variables");
+    cJSON_AddStringToObject(root,"query",favorite?addFavoriteMutation:removeFavoriteMutation);
+    cJSON_AddStringToObject(vars,"appId",appId);cJSON_AddStringToObject(vars,"locale","en_US");
+    char* body=cJSON_PrintUnformatted(root);cJSON_Delete(root);
+    if(!body)return false;
+    auto r=request_(context_,"POST","https://games.geforce.com/graphql",body,jwt,device);cJSON_free(body);
+    if(r.error||r.status!=200)return false;
+    {
+        Json j(r);
+        if(!cJSON_IsObject(j.p)||cJSON_GetArraySize(obj(j.p,"errors")))return false;
+        const char* field=favorite?"addFavoriteApp":"removeFavoriteApp";
+        const auto* app=obj(obj(obj(j.p,"data"),field),"app");
+        if(!cJSON_IsObject(app)||std::strcmp(str(app,"id"),appId)!=0)return false;
+    }
+    syncFavorite(appId,favorite,addedVariants,addedCount);
+    return true;
+}
 void Cloud::loadPage(CatalogSource source,unsigned page,const char* jwt,const char* device,int direction) noexcept {
+    if(source==CatalogSource::favorites){loadFavorites(jwt,device);return;}
     const bool library=source==CatalogSource::library;
     CloudView& target=library?library_:source==CatalogSource::search?searchView_:view_;
     for(unsigned step=0;fetchPage(source,page,jwt,device)&&library&&!target.count&&step<emptyPageSkips;++step) {
@@ -666,7 +864,7 @@ void Cloud::launch(const char* jwt,const char* device,std::uint64_t now,const St
     start(view_.games[view_.selected],jwt,device,now,settings,audioChannels);
 }
 void Cloud::launchEntry(CatalogSource source,unsigned index,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels) noexcept {
-    const CloudView& entries=source==CatalogSource::library?library_:source==CatalogSource::search?searchView_:view_;
+    const CloudView& entries=source==CatalogSource::favorites?favorites_:source==CatalogSource::library?library_:source==CatalogSource::search?searchView_:view_;
     if(entries.state!=CloudState::catalog||index>=entries.count)return;
     if(source==CatalogSource::browse)view_.selected=index;
     const Game game=entries.games[index];
@@ -906,7 +1104,7 @@ RecoveryResult Cloud::recover(const char* jwt,const char* device,std::uint64_t n
     if(existingApp<=0)return failed("Existing session is missing its game identity. The session is retained");
     view_.current={};if(existingApp>0)std::snprintf(view_.current.id,sizeof(view_.current.id),"%d",existingApp);
     copy(view_.current.title,*str(request,"internalTitle")?str(request,"internalTitle"):"Existing cloud game");
-    for(const auto* catalog:{&view_,&library_})for(unsigned i=0;i<catalog->count;++i)if(!std::strcmp(catalog->games[i].id,view_.current.id))view_.current=catalog->games[i];
+    for(const auto* catalog:{&view_,&library_,&favorites_,&searchView_})for(unsigned i=0;i<catalog->count;++i)if(!std::strcmp(catalog->games[i].id,view_.current.id))view_.current=catalog->games[i];
     bool webrtc=false;const cJSON* metadata;cJSON_ArrayForEach(metadata,obj(request,"metaData"))if(!std::strcmp(str(metadata,"key"),"GSStreamerType")&&!std::strcmp(str(metadata,"value"),"WebRTC"))webrtc=true;
     // A classic seat this console recorded (session.bin version 2, same ID) resumes with the native
     // identity and streams on the classic engine. Any other native seat keeps the refusal below.

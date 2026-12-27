@@ -24,6 +24,7 @@ struct StoreVariant {
     std::string store;
     bool owned=false;
     bool supportsPersistence=false;
+    bool selected=false;
     bool operator==(const StoreVariant&) const=default;
 };
 struct LibraryItem {
@@ -31,6 +32,7 @@ struct LibraryItem {
     bool owned=false;
     bool favorite=false;
     std::vector<StoreVariant> stores;
+    std::string appId;
     bool operator==(const LibraryItem&) const=default;
 };
 struct Snapshot {

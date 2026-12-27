@@ -8,12 +8,12 @@
 struct cJSON;
 namespace opennow {
 using TrustEndpoint=bool(*)(void*,const char*);
-struct Game { char id[96]{}, title[160]{}, store[48]{}, art[160]{}, hero[160]{}; bool owned=false,supportsPersistence=false;
+struct Game { char id[96]{}, appId[96]{}, title[160]{}, store[48]{}, art[160]{}, hero[160]{}; bool owned=false,selected=false,favorite=false,supportsPersistence=false;
     // Catalog variant features (diagnostics, classic HDR log): how many, and the first key naming
     // HDR with its value (1 on, 0 off, -1 no such key). Not part of the forwarder entry.
     unsigned char catalogFeatures=0; signed char catalogHdr=-1; char catalogHdrKey[40]{}; };
 enum class CloudState { idle, loading, catalog, starting, queued, ready, failed };
-enum class CatalogSource { browse, library, search };
+enum class CatalogSource { favorites, browse, library, search };
 enum class SessionCheck { unknown, running, over };
 // What a requestStatus says, for both engines. NVIDIA refuses starts that follow each other too quickly (live: HTTP 429,
 // code 10), and answers with a session that keeps waiting while it updates the game (code 41).
@@ -22,7 +22,7 @@ bool patching(const cJSON* requestStatus) noexcept;
 constexpr const char* rateLimitText="GeForce NOW limits how quickly games can be started. Wait a few minutes, then try again";
 enum class RecoveryResult { none, pending, conflict, failed };
 constexpr unsigned catalogPageSize=36;
-constexpr unsigned catalogMaxVariants=160;
+constexpr unsigned catalogMaxVariants=256;
 constexpr unsigned catalogMaxPages=128;
 constexpr unsigned emptyPageSkips=12;
 enum class SignalingSource { none, explicitUrl, streamConnection, alternateConnection, sessionControl };
@@ -86,6 +86,10 @@ class Cloud {
 public:
     Cloud(Request r,void* c,TrustEndpoint trust=nullptr):request_(r),context_(c),trust_(trust){}
     void load(const char* jwt,const char* device,const char* search="",bool next=false) noexcept;
+    void loadFavorites(const char* jwt,const char* device) noexcept;
+    // Syncs a game's favorite state with NVIDIA (AddFavoriteApp / RemoveFavoriteApp).
+    // On success updates cached catalog views and, if loaded, the favorites panel cache.
+    bool setFavorite(const char* appId,bool favorite,const char* jwt,const char* device,const Game* addedVariants=nullptr,unsigned addedCount=0) noexcept;
     void search(const char* jwt,const char* device,const char* query) noexcept;
     void loadPage(CatalogSource source,unsigned page,const char* jwt,const char* device,int direction=1) noexcept;
     void select(int delta) noexcept;
@@ -120,6 +124,7 @@ public:
     unsigned measureRegions(const char* jwt,const char* device) noexcept;
     const NetworkView& network() const noexcept {return network_;}
     const CloudView& view() const {return view_;}
+    const CloudView& favorites() const {return favorites_;}
     const CloudView& library() const {return library_;}
     const CloudView& searchView() const {return searchView_;}
     const Session& session() const {return session_;}
@@ -141,6 +146,7 @@ private:
     bool connect(const char* jwt,const char* device,CloudView& target,bool refresh=false) noexcept;
     bool allocationEndpoint(const char* jwt,const char* device,CloudView& target) noexcept;
     bool fetchPage(CatalogSource source,unsigned page,const char* jwt,const char* device) noexcept;
+    void syncFavorite(const char* appId,bool favorite,const Game* addedVariants,unsigned addedCount) noexcept;
     void start(const Game& game,const char* jwt,const char* device,std::uint64_t now,const StreamSettings& settings,unsigned audioChannels) noexcept;
     bool parseSession(const Response&) noexcept;
     struct RemoteSeat {char id[128]{},appId[96]{},base[512]{},control[512]{};};
@@ -151,7 +157,7 @@ private:
     Request request_;void* context_;
     QueueAd ad_{};
     TrustEndpoint trust_;
-    CloudView view_{},library_{},searchView_{};Session session_{};
+    CloudView view_{},favorites_{},library_{},searchView_{};Session session_{};
     NetworkView network_{};
     StreamSettings allocationSettings_{};
     char base_[512]{},vpc_[128]{},search_[128]{};
@@ -170,6 +176,7 @@ private:
 };
 bool trustedCloudUrl(const char*) noexcept;
 bool parseCatalog(const Response&,CloudView&,char*,std::size_t,bool ownedOnly=false) noexcept;
+bool parseFavorites(const Response&,CloudView&) noexcept;
 bool ownedLibraryStatus(const char* status) noexcept;
 bool artworkUrl(const char* url) noexcept;
 }

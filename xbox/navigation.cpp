@@ -163,7 +163,7 @@ void Navigation::dialog(const Snapshot& view,const Input& in,App& app) {
         const unsigned storeCount=std::max<unsigned>(1,static_cast<unsigned>(game.stores.size()));
         if(ui_.dialogFocus>=storeCount)ui_.dialogFocus=0;
         if(in.dx&&storeCount>1){ui_.dialogFocus=step(ui_.dialogFocus,in.dx,storeCount);cue(UiSound::focusMove);}
-        if(in.pressed&padY){app.toggleFavorite(game);cue(UiSound::toggle);}
+        if(in.pressed&padY){const bool removedFromFavorites=ui_.tab==ConsoleTab::favorites&&game.favorite;app.toggleFavorite(game);if(removedFromFavorites){ui_.dialog=Dialog::none;ui_.dialogFocus=0;}cue(UiSound::toggle);}
         else if(in.pressed&(padB|padX)){ui_.dialog=Dialog::none;ui_.dialogFocus=0;cue(UiSound::back);}
         else if(in.pressed&padA){const unsigned store=ui_.dialogFocus;ui_.dialog=Dialog::none;ui_.dialogFocus=0;cue(UiSound::launchGame);app.launch(ui_.selected,game,store);}
         return;

@@ -84,21 +84,21 @@ Snapshot library() {
     const char* stores[]={"Xbox","Steam","Epic Games Store","GOG","Ubisoft Connect","Battle.net"};
     for(unsigned i=0;i<std::size(names);++i) {
         const auto id=std::to_string(i);
-        LibraryItem item{names[i],stores[i%6],"art"+id,i==5?"":"hero"+id,i%3==0,i==0||i==3||i==6,{}};
+        LibraryItem item{names[i],stores[i%6],"art"+id,i==5?"":"hero"+id,i%3==0,i==0||i==3||i==6,{},"app-"+id};
         if(i==0) { // Starfield: owned on Xbox and Steam
             item.owned=true;item.store="Xbox";
-            item.stores={{0,"100","Xbox",true,true},{1,"101","Steam",true,true}};
+            item.stores={{0,"100","Xbox",true,true,true},{1,"101","Steam",true,true,false}};
         } else if(i==3) { // The Witcher 3: multi-store (Xbox, Steam, GOG owned + Epic)
             item.owned=true;item.store="Xbox";
-            item.stores={{10,"110","Xbox",true,true},{11,"111","Steam",true,true},{12,"112","GOG",true,true},{13,"113","Epic Games Store",false,false}};
+            item.stores={{10,"110","Xbox",true,true,true},{11,"111","Steam",true,true,false},{12,"112","GOG",true,true,false},{13,"113","Epic Games Store",false,false,false}};
         } else if(i==2) { // Cyberpunk 2077: multi-store not owned
             item.owned=false;item.store="Steam";
-            item.stores={{20,"120","Steam",false,false},{21,"121","GOG",false,false},{22,"122","Epic Games Store",false,false}};
+            item.stores={{20,"120","Steam",false,false,false},{21,"121","GOG",false,false,false},{22,"122","Epic Games Store",false,false,false}};
         } else if(i==6) { // Hades II: owned on Steam + Epic
             item.owned=true;item.store="Steam";
-            item.stores={{30,"130","Steam",true,true},{31,"131","Epic Games Store",true,true}};
+            item.stores={{30,"130","Steam",true,true,true},{31,"131","Epic Games Store",true,true,false}};
         } else {
-            item.stores={{i,std::to_string(200+i),item.store,item.owned,false}};
+            item.stores={{i,std::to_string(200+i),item.store,item.owned,false,item.owned}};
         }
         v.games.push_back(std::move(item));
     }
@@ -133,6 +133,8 @@ void all(Canvas& c) {
     c.shot("01-my-games",home,ui);ui.selected=17;c.shot("02-my-games-lower-row",home,ui);
     auto favs=home;favs.catalogMode=CatalogMode::favorites;favs.hasNext=false;favs.games={home.games[0],home.games[3],home.games[6]};
     ui={};ui.tab=ConsoleTab::favorites;c.shot("01b-my-favorites",favs,ui);
+    auto emptyFavs=favs;emptyFavs.games.clear();c.shot("01c-my-favorites-empty",emptyFavs,ui);
+    auto failedFavs=emptyFavs;failedFavs.catalogFailed=true;failedFavs.message="Favorites request failed (HTTP 503)";c.shot("01d-my-favorites-failed",failedFavs,ui);
     ui={};ui.tab=ConsoleTab::allGames;ui.selected=3;auto browse=home;browse.catalogMode=CatalogMode::browse;c.shot("03-all-games",browse,ui);c.shot("04-no-artwork",browse,ui,false);
     // Give the header a long region name and show both page triggers in the footer.
     auto middle=browse;middle.page=11;middle.regions={{"US Mountain Northwest",123}};

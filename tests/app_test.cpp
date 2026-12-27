@@ -28,8 +28,9 @@ struct Server {
     std::atomic<Native> native{Native::refuse};std::atomic_uint nativeCreates{0},nativeSeats{0};
     std::atomic_uint64_t seconds{100};
     std::atomic_uint deletes{0},nativeDeletes{0},resumes{0};
-    std::atomic_uint launches{0},lastLaunchAppId{0};
-    std::atomic_bool secondUser{false},catalogDown{false},hold{false},breakWorker{false};
+    std::atomic_uint launches{0},lastLaunchAppId{0},favoriteAdds{0},favoriteRemoves{0};
+    std::atomic_bool secondUser{false},catalogDown{false},favoriteFail{false},hold{false},breakWorker{false};
+    std::atomic_bool alphaFavorited{false},deltaFavorited{true};
     static std::uint64_t clock(void* ctx){if(static_cast<Server*>(ctx)->breakWorker.exchange(false))throw std::runtime_error("test");return static_cast<Server*>(ctx)->seconds.load()*1000000ull;}
     static Response request(void* ctx,const char* method,const char* address,const char* body,const char*,const char*) {
         auto& self=*static_cast<Server*>(ctx);
@@ -48,9 +49,39 @@ struct Server {
         if(url.ends_with("/userinfo"))return json(self.secondUser?R"({"sub":"B"})":R"({"sub":"A"})");
         if(url.ends_with("/client_token")||url.ends_with("/serverInfo")||url.ends_with("/nettestsession"))return json("{}");
         if(url.ends_with("/serviceUrls"))return json(R"({"gfnServiceInfo":{"gfnServiceEndpoints":[{"idpId":"PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg","streamingServiceUrl":"https://test.geforcenow.com/"}]}})");
-        if(url.ends_with("/graphql")&&self.catalogDown)return {503};
-        if(url.ends_with("/graphql"))return json(std::string(R"({"data":{"apps":{"items":[{"title":")")+(self.secondUser?"Beta":"Alpha")+
-            R"(","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"3","appStore":"Epic Games Store","gfn":{"library":{"status":"NOT_OWNED"}}},{"id":"1","appStore":"Steam","gfn":{"library":{"status":"IN_LIBRARY"}}},{"id":"2","appStore":"Xbox","gfn":{"library":{"status":"IN_LIBRARY"}}}]}],"pageInfo":{"hasNextPage":false}}}})");
+        if(url.ends_with("/graphql")) {
+            const std::string_view payload(body?body:"");
+            if(payload.find("AddFavoriteApp")!=payload.npos) {
+                if(self.favoriteFail)return {503};
+                ++self.favoriteAdds;
+                if(payload.find("app-alpha")!=payload.npos){self.alphaFavorited=true;return json(R"({"data":{"addFavoriteApp":{"app":{"id":"app-alpha"}}}})");}
+                if(payload.find("app-delta")!=payload.npos){self.deltaFavorited=true;return json(R"({"data":{"addFavoriteApp":{"app":{"id":"app-delta"}}}})");}
+                return json(R"({"errors":[{"message":"unknown app"}]})");
+            }
+            if(payload.find("RemoveFavoriteApp")!=payload.npos) {
+                if(self.favoriteFail)return {503};
+                ++self.favoriteRemoves;
+                if(payload.find("app-alpha")!=payload.npos){self.alphaFavorited=false;return json(R"({"data":{"removeFavoriteApp":{"app":{"id":"app-alpha"}}}})");}
+                if(payload.find("app-delta")!=payload.npos){self.deltaFavorited=false;return json(R"({"data":{"removeFavoriteApp":{"app":{"id":"app-delta"}}}})");}
+                return json(R"({"errors":[{"message":"unknown app"}]})");
+            }
+            if(self.catalogDown)return {503};
+            if(payload.find("GetGameSection")!=payload.npos) {
+                std::string items;
+                if(!self.secondUser) {
+                    if(self.alphaFavorited)items+=R"({"__typename":"GameItem","app":{"id":"app-alpha","title":"Alpha","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"1","appStore":"Steam","gfn":{"library":{"status":"PLATFORM_SYNC","selected":true}}},{"id":"2","appStore":"Xbox","gfn":{"library":{"status":"MANUAL","selected":false}}}]}})";
+                    if(self.deltaFavorited) {
+                        if(!items.empty())items+=',';
+                        items+=R"({"__typename":"GameItem","app":{"id":"app-delta","title":"Delta","images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/delta.jpg"},"variants":[{"id":"9","appStore":"Steam","gfn":{"library":{"status":"NOT_OWNED","selected":false}}}]}})";
+                    }
+                }
+                return json(R"({"data":{"panels":[{"id":"fav","name":"FAVORITES","sections":[{"id":"s1","title":"Favorites","items":[)"+items+R"(]}]}]}})");
+            }
+            const bool fav=!self.secondUser&&self.alphaFavorited;
+            return json(std::string(R"({"data":{"apps":{"items":[{"id":")")+(self.secondUser?"app-beta":"app-alpha")+
+                R"(","title":")"+(self.secondUser?"Beta":"Alpha")+R"(","library":{"favorited":)"+(fav?"true":"false")+
+                R"(},"images":{"GAME_BOX_ART":"https://img.nvidiagrid.net/apps/test.jpg","HERO_IMAGE":"https://img.nvidiagrid.net/apps/hero.jpg"},"variants":[{"id":"3","appStore":"Epic Games Store","gfn":{"library":{"status":"NOT_OWNED","selected":false}}},{"id":"2","appStore":"Xbox","gfn":{"library":{"status":"MANUAL","selected":false}}},{"id":"1","appStore":"Steam","gfn":{"library":{"status":"PLATFORM_SYNC","selected":true}}}]}],"pageInfo":{"hasNextPage":false}}}})");
+        }
         if(url.find("/subscriptions?")!=url.npos)return json(self.secondUser?R"({"membershipTier":"FREE"})":R"({"membershipTier":"ULTIMATE"})");
         if(std::string_view(method)=="PUT"&&url.find("/v2/session/")!=url.npos) {
             ++self.resumes;
@@ -170,16 +201,17 @@ int main() {
     server.seconds+=10;
     auto first=screen(app,Screen::library);
     CHECK(server.deletes==2&&!std::filesystem::exists(path));
-    CHECK(first.games.size()==1&&first.games[0].title=="Alpha"&&std::string_view(first.limits.plan.tier)=="ULTIMATE");
-    CHECK(first.games[0].stores.size()==2&&first.games[0].stores[0].store=="Steam"&&first.games[0].stores[1].store=="Xbox");
+    CHECK(first.games.size()==1&&first.games[0].title=="Alpha"&&first.games[0].appId=="app-alpha"&&!first.games[0].favorite&&std::string_view(first.limits.plan.tier)=="ULTIMATE");
+    // Preferred (selected) owned variant sorts before non-selected owned variants.
+    CHECK(first.games[0].stores.size()==2&&first.games[0].stores[0].store=="Steam"&&first.games[0].stores[0].selected&&first.games[0].stores[1].store=="Xbox");
     CHECK(first.games[0].art=="https://img.nvidiagrid.net/apps/test.jpg");
     CHECK(first.games[0].hero=="https://img.nvidiagrid.net/apps/hero.jpg"&&first.games[0].owned);
     // Console Mode catalog switching: All Games browse -> Search -> back to My Games.
     app.setCatalogMode(CatalogMode::browse);
     auto browsed=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::browse&&!v.catalogLoading&&!v.games.empty();});
-    // Multi-store games combine into one entry with owned stores sorted first.
+    // Multi-store games combine into one entry with selected/owned stores sorted first.
     CHECK(browsed.games.size()==1&&browsed.games[0].title=="Alpha"&&browsed.games[0].stores.size()==3);
-    CHECK(browsed.games[0].stores[0].store=="Steam"&&browsed.games[0].stores[0].owned);
+    CHECK(browsed.games[0].stores[0].store=="Steam"&&browsed.games[0].stores[0].owned&&browsed.games[0].stores[0].selected);
     CHECK(browsed.games[0].stores[1].store=="Xbox"&&browsed.games[0].stores[1].owned);
     CHECK(browsed.games[0].stores[2].store=="Epic Games Store"&&!browsed.games[0].stores[2].owned);
     app.search("Alpha");
@@ -228,16 +260,44 @@ int main() {
     // Only the game that was on screen can start.
     app.launch(0,{"Another game","Steam","","",true});
     screen(app,Screen::library);CHECK(server.launches==0);
-    // Favorites + 5-tab navigation + native Xbox keyboard search + UI sound cues.
+    // Server-side NVIDIA Favorites + 5-tab navigation + native Xbox keyboard search + UI sound cues.
     {
         Pad pad{app};const auto& ui=pad.nav.ui();
         const auto settled=[&]{waitFor(app,[](const Snapshot& v){return !v.catalogLoading;});pad.press(0);};
-        // Press X in My Library to pin Alpha to My Favorites, then LB into My Favorites (instant, 0 network).
-        pad.press(padX);CHECK(pad.nav.takeSound()==UiSound::toggle);
+        // First visit to My Favorites fetches NVIDIA's server-side FAVORITES panel (Delta), not local favorites.json.
         pad.press(padLB);CHECK(ui.tab==ConsoleTab::favorites&&pad.nav.takeSound()==UiSound::tabSwitch);
         auto favView=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::favorites&&!v.catalogLoading&&v.games.size()==1;});
-        CHECK(favView.games[0].title=="Alpha"&&favView.games[0].favorite&&favView.favoriteCount==1);
+        CHECK(favView.games[0].title=="Delta"&&favView.games[0].appId=="app-delta"&&favView.games[0].favorite&&favView.favoriteCount==1);
+        CHECK(!std::filesystem::exists(opennow_storage_file("favorites.json")));
+        // Switching back to My Library and then back to My Favorites uses independent caches (instant even while network is held).
+        server.hold=true;
+        pad.press(padRB);CHECK(ui.tab==ConsoleTab::myLibrary);
+        waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.catalogLoading&&v.games.size()==1;});
+        pad.press(padLB);CHECK(ui.tab==ConsoleTab::favorites);
+        waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::favorites&&!v.catalogLoading&&v.games.size()==1;});
+        pad.press(padRB);CHECK(ui.tab==ConsoleTab::myLibrary);
+        waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::library&&!v.catalogLoading&&v.games.size()==1;});
+        server.hold=false;
+        // Failed AddFavoriteApp cleanly reverts the optimistic star without crashing or mutating NVIDIA state.
+        server.favoriteFail=true;
+        pad.press(padX);CHECK(pad.nav.takeSound()==UiSound::toggle);
+        waitFor(app,[](const Snapshot& v){return v.games.size()==1&&!v.games[0].favorite;});
+        CHECK(server.favoriteAdds==0);
+        server.favoriteFail=false;
+        // Press X in My Library to favorite Alpha on NVIDIA (AddFavoriteApp), then switch to My Favorites (instant cache sync!).
+        pad.press(padX);CHECK(pad.nav.takeSound()==UiSound::toggle);
+        waitFor(app,[&](const Snapshot& v){return server.favoriteAdds==1&&v.games.size()==1&&v.games[0].favorite;});
+        server.hold=true;
+        pad.press(padLB);CHECK(ui.tab==ConsoleTab::favorites);
+        auto twoFavs=waitFor(app,[](const Snapshot& v){return v.catalogMode==CatalogMode::favorites&&!v.catalogLoading&&v.games.size()==2;});
+        CHECK(twoFavs.games[0].title=="Alpha"&&twoFavs.games[1].title=="Delta"&&twoFavs.favoriteCount==2);
+        server.hold=false;
+        // Unfavoriting from inside the Details dialog on My Favorites sends RemoveFavoriteApp and closes Details cleanly.
+        pad.press(0);pad.press(padA);CHECK(ui.dialog==Dialog::details&&ui.dialogFocus==0);
+        pad.press(padY);CHECK(ui.dialog==Dialog::none&&pad.nav.takeSound()==UiSound::toggle);
+        waitFor(app,[&](const Snapshot& v){return server.favoriteRemoves==1&&v.games.size()==1&&v.games[0].title=="Delta"&&v.favoriteCount==1;});
         pad.press(padRB);CHECK(ui.tab==ConsoleTab::myLibrary);settled();
+        CHECK(app.snapshot().games.size()==1&&!app.snapshot().games[0].favorite);
         pad.press(padRB);CHECK(ui.tab==ConsoleTab::allGames);settled();
         pad.press(padMenu);CHECK(ui.tab==ConsoleTab::settings);pad.press(padB);CHECK(ui.tab==ConsoleTab::allGames);settled();
         // Pressing Y opens Search and requests the native Xbox keyboard popup.

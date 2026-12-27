@@ -675,15 +675,11 @@ void Interface::notice(std::string_view heading,std::string_view body,const std:
     text(heading,{x,y,w,56},headline_,ink,Align::center);text(body,{x,y+66,w,100},body_,muted,Align::center);hints(actions,W/2,y+190,Align::center);
 }
 void Interface::catalog(const Snapshot& v,const UiState& ui) {
-    if(ui.tab==ConsoleTab::favorites) {
-        if(!v.games.empty())gameGrid(v,ui,false,gridY,true);
-        else notice("No favorites yet","Press X on any game in My Library, All Games or Search to pin it here for instant access.",{{{Glyph::a},"My Library"}},400);
-        return;
-    }
-    const bool mine=ui.tab==ConsoleTab::myLibrary;
-    if(v.catalogLoading)skeleton(gridY,2,true);
-    else if(v.catalogFailed)notice("Could not load games",sentence(v.message),{{{Glyph::a},"Try again"}},420);
+    const bool favs=ui.tab==ConsoleTab::favorites,mine=ui.tab==ConsoleTab::myLibrary;
+    if(v.catalogLoading)skeleton(gridY,2,!favs);
+    else if(v.catalogFailed)notice(favs?"Could not load favorites":"Could not load games",sentence(v.message),{{{Glyph::a},"Try again"}},420);
     else if(!v.games.empty())gameGrid(v,ui,featuredGrid(v,ui),gridY,true);
+    else if(favs)notice("No favorites yet","Favorites from your GeForce NOW account appear here. Press X on any game to add or remove it.",{{{Glyph::a},"My Library"}},400);
     else if(mine)notice("No games in your library yet","Games you own appear here once their store is linked to your GeForce NOW account. You can also look through everything GeForce NOW offers.",{{{Glyph::a},"All Games"}},400);
     else notice("No games here","GeForce NOW did not list any games.",{},420);
 }
@@ -712,7 +708,7 @@ void Interface::search(const Snapshot& v,const UiState& ui) {
     } else if(!v.searchQuery.empty()) {
         notice("Nothing found for "+quoted,"Check the spelling, or press A to try a shorter name.",{{{Glyph::a},"Edit search"}},460);
     } else {
-        notice("Find any game on GeForce NOW","Press A to open the Xbox keyboard and search across every store. Press X on any result to pin it to My Favorites.",{{{Glyph::a},"Open Xbox keyboard"}},440);
+        notice("Find any game on GeForce NOW","Press A to open the Xbox keyboard and search across every store. Press X on any result to add it to My Favorites.",{{{Glyph::a},"Open Xbox keyboard"}},440);
     }
 }
 void Interface::settings(const Snapshot& v,unsigned selected) {
