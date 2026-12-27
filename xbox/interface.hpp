@@ -84,9 +84,9 @@ private:
     void library(const opennow::Snapshot&,const UiState&);
     void topBar(const opennow::Snapshot&,ConsoleTab);
     void footer(const opennow::Snapshot&,const UiState&);
-    void tile(const opennow::LibraryItem&,Box,bool showOwned,bool focused,float lift);
-    void skeleton(float y,unsigned rows,bool featured);
-    void gameGrid(const opennow::Snapshot&,const UiState&,bool featured,float y,bool focus);
+    void tile(const opennow::LibraryItem&,Box,float coverHeight,bool showOwned,bool focused,float lift);
+    void skeleton(float y,unsigned rows,bool featured,bool compact=false);
+    void gameGrid(const opennow::Snapshot&,const UiState&,bool featured,float y,bool focus,bool compact=false);
     void pill(std::string_view,float progress);
     void catalog(const opennow::Snapshot&,const UiState&);
     void search(const opennow::Snapshot&,const UiState&);

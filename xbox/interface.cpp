@@ -15,10 +15,22 @@ constexpr float W=Interface::width,H=Interface::height;
 // Everything readable stays inside this: a TV may hide the outer 5%.
 constexpr float left=96,right=1824,top=54,bottom=1026;
 constexpr Box tray{left,120,right-left,826};
-constexpr float contentX=128,contentW=1664,gridY=144,resultsY=242,gap=20;
+constexpr float contentX=128,contentW=1664,gridY=144,resultsY=212,gap=20;
 constexpr float tileRadius=8,panelRadius=14;
 // NVIDIA's covers are 628x888. A tile is one whole cover with its name and store below.
-constexpr float tileW=(contentW-(consoleGrid::columns-1)*gap)/consoleGrid::columns,coverH=tileW*888/628,captionH=66,tileH=coverH+captionH,rowPitch=tileH+16;
+struct GridMetrics { float tileW,coverH,captionH,tileH,gapX,rowPitch; };
+constexpr GridMetrics catalogMetrics() noexcept {
+    constexpr float tw=(contentW-(consoleGrid::columns-1)*gap)/consoleGrid::columns,ch=tw*888.f/628.f,cap=66.f,th=ch+cap;
+    return {tw,ch,cap,th,gap,th+16.f};
+}
+constexpr GridMetrics searchMetrics() noexcept {
+    // Fits two full rows cleanly between the top search bar (y=132..190) and the footer divider (y=954).
+    constexpr float ch=282.f,tw=ch*628.f/888.f,cap=64.f,th=ch+cap;
+    constexpr float gx=(contentW-consoleGrid::columns*tw)/(consoleGrid::columns-1);
+    return {tw,ch,cap,th,gx,th+12.f};
+}
+constexpr GridMetrics gridMetrics(bool compact) noexcept { return compact?searchMetrics():catalogMetrics(); }
+constexpr float tileW=catalogMetrics().tileW,coverH=catalogMetrics().coverH,captionH=catalogMetrics().captionH,tileH=catalogMetrics().tileH,rowPitch=catalogMetrics().rowPitch;
 constexpr float messageX=160;
 constexpr std::uint64_t artFadeUs=160000,openUs=190000,tabUs=135000,screenUs=170000,backdropUs=300000,skeletonDelayUs=150000;
 constexpr Color shell{.047f,.055f,.078f},ink{.98f,.985f,.99f},muted{.74f,.76f,.80f},accent{.46f,.9f,.31f},ownedText{.62f,.93f,.64f},
@@ -60,12 +72,15 @@ std::string queryClockText() {
     wchar_t time[32]{};return GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT,TIME_NOSECONDS,nullptr,nullptr,time,static_cast<int>(std::size(time)))?utf8(time):"";
 }
 std::string number(int n) {return std::to_string(n);}
-Box place(unsigned index,bool featured,float y) {
-    const auto c=consoleGrid::cellOf(index,featured);
-    return {contentX+c.col*(tileW+gap),y+c.row*rowPitch,c.colSpan*tileW+(c.colSpan-1)*gap,tileH};
+Box place(unsigned index,bool featured,float y,bool compact=false) {
+    const auto m=gridMetrics(compact);const auto c=consoleGrid::cellOf(index,featured);
+    return {contentX+c.col*(m.tileW+m.gapX),y+c.row*m.rowPitch,c.colSpan*m.tileW+(c.colSpan-1)*m.gapX,m.tileH};
 }
 // The picture inside a tile. The wide tile shows NVIDIA's 16:9 artwork.
-Box artBox(Box tile) {return {tile.x,tile.y,tile.w,tile.w>tileW+1?tile.w*9/16:coverH};}
+Box artBox(Box tile,bool compact=false) {
+    const auto m=gridMetrics(compact);
+    return {tile.x,tile.y,tile.w,tile.w>m.tileW+1?tile.w*9/16:m.coverH};
+}
 Box inflate(Box b,float dx,float dy) noexcept {return {b.x-dx,b.y-dy,b.w+2*dx,b.h+2*dy};}
 bool featuredGrid(const Snapshot& v,const UiState& ui) {return v.page==0&&(ui.tab==ConsoleTab::myLibrary||ui.tab==ConsoleTab::allGames);}
 bool searching(const UiState& ui) {return ui.tab==ConsoleTab::search&&!ui.searchOnResults;}
@@ -563,8 +578,10 @@ void Interface::footer(const Snapshot& v,const UiState& ui) {
         if(ui.tab==ConsoleTab::search)actions.push_back({{Glyph::y},"Edit search"});
         else actions.push_back({{Glyph::y},"Search"});
         std::vector<Glyph> triggers;
-        if(v.page)triggers.push_back(Glyph::lt);
-        if(v.hasNext)triggers.push_back(Glyph::rt);
+        if(ui.tab!=ConsoleTab::favorites) {
+            if(v.page)triggers.push_back(Glyph::lt);
+            if(v.hasNext)triggers.push_back(Glyph::rt);
+        }
         if(!triggers.empty())actions.push_back({triggers,v.page?"Page "+number(static_cast<int>(v.page+1)):"Next page"});
     } else if(!v.catalogLoading) {
         actions={{{Glyph::y},"Search"}}; // the notice itself says what A does
@@ -573,8 +590,9 @@ void Interface::footer(const Snapshot& v,const UiState& ui) {
     hints(actions,contentX,y);
     text(::picture(v.preferences,v.limits.device),{contentX+contentW-400,y-20,400,38},small_,muted,Align::right);
 }
-void Interface::tile(const opennow::LibraryItem& game,Box b,bool showOwned,bool focused,float lift) {
-    const auto rawArt=artBox(b);const bool wideTile=rawArt.w>tileW+1;
+void Interface::tile(const opennow::LibraryItem& game,Box b,float coverHeight,bool showOwned,bool focused,float lift) {
+    const bool wideTile=b.w>tileW+1;
+    const Box rawArt{b.x,b.y,b.w,wideTile?b.w*9/16:coverHeight};
     // Uniform expansion around the cover center keeps artwork 100% uncropped while giving a crisp lift.
     const float grow=focused?3.5f*lift:0.f;
     const float growY=grow*(rawArt.h/rawArt.w);
@@ -594,7 +612,7 @@ void Interface::tile(const opennow::LibraryItem& game,Box b,bool showOwned,bool 
         star(bx,by,8.5f,accent,true);
     }
     bool showDot=false;const auto storeText=tileStoreLabel(game,showOwned,showDot);
-    const float y=rawArt.y+rawArt.h+(wideTile?12.f:8.f)+(focused?growY*.6f:0.f),h=wideTile?42.f:30.f;
+    const float y=rawArt.y+rawArt.h+(wideTile?12.f:6.f)+(focused?growY*.6f:0.f),h=wideTile?42.f:30.f;
     text(game.title,{b.x+2,y,b.w-4,h},wideTile?title_:strongSmall_,focused?ink:ink.with(.92f));
     if(showDot) {
         circle(b.x+7,y+h+14,4,accent);
@@ -603,44 +621,45 @@ void Interface::tile(const opennow::LibraryItem& game,Box b,bool showOwned,bool 
         text(storeText,{b.x+2,y+h,b.w-4,28},small_,muted);
     }
 }
-void Interface::skeleton(float y,unsigned rows,bool featured) {
+void Interface::skeleton(float y,unsigned rows,bool featured,bool compact) {
     if(now_<loadingSince_+skeletonDelayUs)return; // most lists arrive before this would be worth showing
     const unsigned count=rows*consoleGrid::columns-(featured?1:0);
     const float sweep=static_cast<float>(now_%1600000)/1600000*6.2831853f;
     for(unsigned i=0;i<count;++i) {
-        const auto c=consoleGrid::cellOf(i,featured);const auto art=artBox(place(i,featured,y));
+        const auto c=consoleGrid::cellOf(i,featured);const auto art=artBox(place(i,featured,y,compact),compact);
         const float wave=.5f+.5f*std::sin(sweep-c.col*.55f-c.row*.45f);
         const auto color=ink.with(.045f+.055f*wave*wave);
         fill(art,tileRadius,color);stroke(art,tileRadius,1,ink.with(.06f));
-        fill({art.x+2,art.y+art.h+14,art.w*.7f,16},6,color);fill({art.x+2,art.y+art.h+42,art.w*.4f,14},6,color);
+        fill({art.x+2,art.y+art.h+12,art.w*.7f,16},6,color);fill({art.x+2,art.y+art.h+38,art.w*.4f,14},6,color);
     }
 }
-void Interface::gameGrid(const Snapshot& v,const UiState& ui,bool featured,float y,bool focus) {
+void Interface::gameGrid(const Snapshot& v,const UiState& ui,bool featured,float y,bool focus,bool compact) {
     const auto count=static_cast<unsigned>(v.games.size());if(!count)return;
-    const unsigned at=std::min(ui.selected,count-1);const float target=focus?consoleGrid::firstRow(at,featured)*rowPitch:0;
+    const auto m=gridMetrics(compact);
+    const unsigned at=std::min(ui.selected,count-1);const float target=focus?consoleGrid::firstRow(at,featured)*m.rowPitch:0;
     if(scroll_<0)scroll_=target;else {scroll_+=(target-scroll_)*ease_;if(std::abs(target-scroll_)<.4f)scroll_=target;}
     if(focus) {
         if(at!=lastSelected_){lastSelected_=at;tileLift_=0;}
         tileLift_+=(1-tileLift_)*fastEase_;if(1-tileLift_<.01f)tileLift_=1;
     }
-    const float shown=(focus?consoleGrid::visibleRows:1)*rowPitch;
-    const Box view{tray.x+2,y-14,tray.w-4,shown+8};const auto clip=rect(view);
+    const float shown=(focus?consoleGrid::visibleRows:1)*m.rowPitch;
+    const Box view{tray.x+2,y-14,tray.w-4,shown+12};const auto clip=rect(view);
     d2d_->PushAxisAlignedClip(&clip,D2D1_ANTIALIAS_MODE_ALIASED);
-    const unsigned rows=consoleGrid::totalRows(count,featured),first=static_cast<unsigned>(scroll_/rowPitch);
+    const unsigned rows=consoleGrid::totalRows(count,featured),first=static_cast<unsigned>(scroll_/m.rowPitch);
     // Draw unfocused tiles first, then the focused tile on top so its lift shadow never clips behind neighbors.
     Box focusedBox{};bool drawFocused=false;
     for(unsigned r=first;r<std::min(rows,first+3);++r) {
-        if(y+r*rowPitch-scroll_>view.y+view.h)break;
+        if(y+r*m.rowPitch-scroll_>view.y+view.h)break;
         const unsigned start=consoleGrid::rowStart(r,featured);
         for(unsigned i=start,n=consoleGrid::rowLength(r,count,featured);i<start+n;++i) {
-            auto b=place(i,featured,y);b.y-=scroll_;
+            auto b=place(i,featured,y,compact);b.y-=scroll_;
             if(focus&&i==at){focusedBox=b;drawFocused=true;}
-            else tile(v.games[i],b,ui.tab!=ConsoleTab::myLibrary,false,0);
+            else tile(v.games[i],b,m.coverH,ui.tab!=ConsoleTab::myLibrary,false,0);
         }
     }
-    if(drawFocused)tile(v.games[at],focusedBox,ui.tab!=ConsoleTab::myLibrary,true,tileLift_);
+    if(drawFocused)tile(v.games[at],focusedBox,m.coverH,ui.tab!=ConsoleTab::myLibrary,true,tileLift_);
     if(focus) {
-        const auto raw=artBox(place(at,featured,y));
+        const auto raw=artBox(place(at,featured,y,compact),compact);
         const float grow=3.5f*tileLift_,growY=grow*(raw.h/raw.w);
         auto b=follow(inflate(raw,grow,growY));b.y-=scroll_;
         focusRing(b,tileRadius);
@@ -648,7 +667,7 @@ void Interface::gameGrid(const Snapshot& v,const UiState& ui,bool featured,float
     d2d_->PopAxisAlignedClip();
     if(focus&&rows>consoleGrid::visibleRows) { // how far down the list this is
         const float track=shown-16,part=track*consoleGrid::visibleRows/rows,x=tray.x+tray.w-18;
-        fill({x,y,4,track},2,ink.with(.08f));fill({x,y+scroll_/(rows*rowPitch)*track,4,part},2,accent.with(.55f));
+        fill({x,y,4,track},2,ink.with(.08f));fill({x,y+scroll_/(rows*m.rowPitch)*track,4,part},2,accent.with(.55f));
     }
 }
 void Interface::notice(std::string_view heading,std::string_view body,const std::vector<Hint>& actions,float y) {
@@ -670,7 +689,7 @@ void Interface::catalog(const Snapshot& v,const UiState& ui) {
 }
 void Interface::search(const Snapshot& v,const UiState& ui) {
     const auto quoted="\""+v.searchQuery+"\"";
-    const Box field{contentX,140,contentW,68};
+    const Box field{contentX,132,contentW,58};
     const bool barFocused=!ui.searchOnResults;
     fill(field,panelRadius,panel.with(.92f));
     stroke(field,panelRadius,2.f,barFocused?accent.with(.65f):ink.with(.14f));
@@ -682,14 +701,14 @@ void Interface::search(const Snapshot& v,const UiState& ui) {
     if(typed.empty())text("Search GeForce NOW games...",{textX,field.y,field.w-tagW-84,field.h-2},label_,muted);
     else text(typed,{textX,field.y,field.w-tagW-84,field.h-2},item_,ink);
     if((barFocused||ui.keyboardOpen)&&now_/530000%2==0)
-        fill({textX+(typed.empty()?0:std::min(field.w-tagW-90,measure(typed,item_)+4)),field.y+18,3,32},1.5f,accent);
+        fill({textX+(typed.empty()?0:std::min(field.w-tagW-90,measure(typed,item_)+4)),field.y+14,3,30},1.5f,accent);
     text(rightTag,{field.x+field.w-tagW-18,field.y,tagW,field.h-2},small_,ui.keyboardOpen?accent:muted,Align::right);
     if(v.catalogLoading) {
-        skeleton(resultsY,2,false);
+        skeleton(resultsY,2,false,true);
     } else if(v.catalogFailed) {
         notice("Could not search",sentence(v.message),{{{Glyph::y},"Try again"}},460);
     } else if(!v.games.empty()) {
-        gameGrid(v,ui,false,resultsY,ui.searchOnResults);
+        gameGrid(v,ui,false,resultsY,ui.searchOnResults,true);
     } else if(!v.searchQuery.empty()) {
         notice("Nothing found for "+quoted,"Check the spelling, or press A to try a shorter name.",{{{Glyph::a},"Edit search"}},460);
     } else {

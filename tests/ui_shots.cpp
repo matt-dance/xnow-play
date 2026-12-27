@@ -131,7 +131,7 @@ void all(Canvas& c) {
     browse(c);
     UiState ui;const auto home=library();
     c.shot("01-my-games",home,ui);ui.selected=17;c.shot("02-my-games-lower-row",home,ui);
-    auto favs=home;favs.catalogMode=CatalogMode::favorites;favs.games={home.games[0],home.games[3],home.games[6]};
+    auto favs=home;favs.catalogMode=CatalogMode::favorites;favs.hasNext=false;favs.games={home.games[0],home.games[3],home.games[6]};
     ui={};ui.tab=ConsoleTab::favorites;c.shot("01b-my-favorites",favs,ui);
     ui={};ui.tab=ConsoleTab::allGames;ui.selected=3;auto browse=home;browse.catalogMode=CatalogMode::browse;c.shot("03-all-games",browse,ui);c.shot("04-no-artwork",browse,ui,false);
     // Give the header a long region name and show both page triggers in the footer.
