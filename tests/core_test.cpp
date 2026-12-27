@@ -338,15 +338,15 @@ void catalogAndFavorites() {
              ]}
         ]}}})";
         Response r{200,body.data(),body.size()};
-        CloudView lib{},all{};char cur1[128]{},cur2[128]{};
-        CHECK(parseCatalog(r,lib,cur1,sizeof(cur1),true));
-        CHECK(lib.count==1&&std::string_view(lib.games[0].id)=="1002"&&std::string_view(lib.games[0].appId)=="app-100");
-        CHECK(lib.games[0].owned&&lib.games[0].selected&&lib.games[0].favorite);
-        CHECK(std::string_view(lib.games[0].art)=="https://img.nvidiagrid.net/apps/s/key.jpg");
-        CHECK(std::string_view(lib.games[0].hero)=="https://img.nvidiagrid.net/apps/s/marquee.jpg");
-        CHECK(lib.hasNext&&std::string_view(cur1)=="c1");
-        CHECK(parseCatalog(r,all,cur2,sizeof(cur2),false));
-        CHECK(all.count==2&&!all.games[0].owned&&all.games[0].favorite&&all.games[1].owned&&all.games[1].selected);
+        auto lib=std::make_unique<CloudView>(),all=std::make_unique<CloudView>();char cur1[128]{},cur2[128]{};
+        CHECK(parseCatalog(r,*lib,cur1,sizeof(cur1),true));
+        CHECK(lib->count==1&&std::string_view(lib->games[0].id)=="1002"&&std::string_view(lib->games[0].appId)=="app-100");
+        CHECK(lib->games[0].owned&&lib->games[0].selected&&lib->games[0].favorite);
+        CHECK(std::string_view(lib->games[0].art)=="https://img.nvidiagrid.net/apps/s/key.jpg");
+        CHECK(std::string_view(lib->games[0].hero)=="https://img.nvidiagrid.net/apps/s/marquee.jpg");
+        CHECK(lib->hasNext&&std::string_view(cur1)=="c1");
+        CHECK(parseCatalog(r,*all,cur2,sizeof(cur2),false));
+        CHECK(all->count==2&&!all->games[0].owned&&all->games[0].favorite&&all->games[1].owned&&all->games[1].selected);
     }
     // parseFavorites parses FAVORITES panel GameItems, skips other typenames/panels, deduplicates across sections, and accepts empty panels.
     {
@@ -371,16 +371,16 @@ void catalogAndFavorites() {
             ]}
         ]}})";
         Response r{200,body.data(),body.size()};
-        CloudView fav{};
-        CHECK(parseFavorites(r,fav)&&fav.state==CloudState::catalog&&!fav.hasNext&&fav.count==2);
-        CHECK(std::string_view(fav.games[0].appId)=="app-fav"&&std::string_view(fav.games[0].id)=="2001"&&fav.games[0].owned&&fav.games[0].selected&&fav.games[0].favorite);
-        CHECK(std::string_view(fav.games[1].id)=="2002"&&!fav.games[1].owned&&fav.games[1].favorite);
+        auto fav=std::make_unique<CloudView>();
+        CHECK(parseFavorites(r,*fav)&&fav->state==CloudState::catalog&&!fav->hasNext&&fav->count==2);
+        CHECK(std::string_view(fav->games[0].appId)=="app-fav"&&std::string_view(fav->games[0].id)=="2001"&&fav->games[0].owned&&fav->games[0].selected&&fav->games[0].favorite);
+        CHECK(std::string_view(fav->games[1].id)=="2002"&&!fav->games[1].owned&&fav->games[1].favorite);
         std::string empty=R"({"data":{"panels":[]}})";
         Response re{200,empty.data(),empty.size()};
-        CHECK(parseFavorites(re,fav)&&fav.state==CloudState::catalog&&fav.count==0&&!fav.hasNext);
+        CHECK(parseFavorites(re,*fav)&&fav->state==CloudState::catalog&&fav->count==0&&!fav->hasNext);
         std::string err=R"({"errors":[{"message":"bad"}],"data":{"panels":[]}})";
         Response rerr{200,err.data(),err.size()};
-        CHECK(!parseFavorites(rerr,fav));
+        CHECK(!parseFavorites(rerr,*fav));
     }
     // Cloud::loadFavorites, loadPage(library), and setFavorite send exact GraphQL operations and keep caches synced.
     {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <cstdio>
+#include <memory>
 #include "gfn.hpp"
 #include "region.hpp"
 #include "subscription.hpp"
@@ -84,7 +85,13 @@ bool parseSubscription(const Response&,Subscription&) noexcept;
 enum class AdAction { start=1, pause=2, resume=3, finish=4, cancel=5 };
 class Cloud {
 public:
-    Cloud(Request r,void* c,TrustEndpoint trust=nullptr):request_(r),context_(c),trust_(trust){}
+    Cloud(Request r,void* c,TrustEndpoint trust=nullptr)
+        :request_(r),context_(c),trust_(trust),views_(std::make_unique<Views>()),
+         view_(views_->view),favorites_(views_->favorites),library_(views_->library),searchView_(views_->search){}
+    Cloud(const Cloud&)=delete;
+    Cloud& operator=(const Cloud&)=delete;
+    Cloud(Cloud&&)=delete;
+    Cloud& operator=(Cloud&&)=delete;
     void load(const char* jwt,const char* device,const char* search="",bool next=false) noexcept;
     void loadFavorites(const char* jwt,const char* device) noexcept;
     // Syncs a game's favorite state with NVIDIA (AddFavoriteApp / RemoveFavoriteApp).
@@ -154,10 +161,13 @@ private:
     void clearSession() noexcept;
     bool controlEndpoint(const cJSON*,char*,std::size_t) noexcept;
     void parseAds(const cJSON*) noexcept;
+    struct Views {CloudView view{},favorites{},library{},search{};};
     Request request_;void* context_;
-    QueueAd ad_{};
     TrustEndpoint trust_;
-    CloudView view_{},favorites_{},library_{},searchView_{};Session session_{};
+    std::unique_ptr<Views> views_;
+    CloudView &view_,&favorites_,&library_,&searchView_;
+    QueueAd ad_{};
+    Session session_{};
     NetworkView network_{};
     StreamSettings allocationSettings_{};
     char base_[512]{},vpc_[128]{},search_[128]{};
