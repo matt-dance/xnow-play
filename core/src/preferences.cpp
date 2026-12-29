@@ -131,6 +131,7 @@ void change(Preferences& p,Setting setting,int direction,const Limits& limits,co
     }
     case Setting::deadzone:p.deadzone=std::clamp(p.deadzone+step*2,0,30);break;
     case Setting::vibration:p.vibration=!p.vibration;break;
+    case Setting::remoteInput:p.remoteInput=!p.remoteInput;break;
     case Setting::stats:p.stats=!p.stats;break;
     case Setting::sounds:p.sounds=!p.sounds;break;
     case Setting::sync: {
@@ -171,7 +172,8 @@ std::vector<SettingRow> settingRows(const Preferences& p,const Limits& limits,co
         {"HDR",hdr},{"Connection",p.engine==EngineChoice::webrtc?"WebRTC only":"Automatic"},{"Data center",region},
         {"Display sync",syncModeName(p.sync)},{"Stream statistics",p.stats?"Shown":"Hidden"},
         {"Menu sounds",p.sounds?"On":"Off"},
-        {"Stick dead zone",std::to_string(p.deadzone)+"%"},{"Vibration",p.vibration?"On":"Off"}};
+        {"Stick dead zone",std::to_string(p.deadzone)+"%"},{"Vibration",p.vibration?"On":"Off"},
+        {"Network KBM",p.remoteInput?"On":"Off"}};
 }
 std::string settingHelp(Setting setting,const Preferences& p,const Limits& limits) {
     switch(setting) {
@@ -204,6 +206,7 @@ std::string settingHelp(Setting setting,const Preferences& p,const Limits& limit
     case Setting::region:return "Nearer is usually better. X measures the delay to each data center.";
     case Setting::deadzone:return "Raise it if the camera drifts. Lower it for finer aim.";
     case Setting::vibration:return "Let games rumble your controller.";
+    case Setting::remoteInput:return "Use a keyboard and mouse from a nearby computer over encrypted local UDP. Turn on, run xnow-kbm on your computer, and enter the 4-digit PIN.";
     case Setting::stats:return "Show frame rate, delay and bitrate along the top while you play. Leave it hidden for the lowest delay.";
     case Setting::sounds:return "Play soft tactile sounds when moving through menus, switching tabs and launching games.";
     case Setting::sync:
@@ -227,6 +230,7 @@ Preferences loadPreferences(const char* path,const Limits& limits) {
         else if(key=="hdr"&&n>=0&&n<=2)p.hdr=static_cast<HdrChoice>(n);
         else if(key=="engine"&&n>=0&&n<=1)p.engine=static_cast<EngineChoice>(n);
         else if(key=="deadzone")p.deadzone=n;else if(key=="vibration")p.vibration=n!=0;else if(key=="stats")p.stats=n!=0;else if(key=="sounds")p.sounds=n!=0;
+        else if(key=="remote_input")p.remoteInput=n!=0;
         else if(key=="sync"&&n>=0&&n<=2)p.sync=static_cast<SyncMode>(n);
         else if(key=="tearing"&&n!=0)p.sync=SyncMode::vrr;
     }
@@ -237,7 +241,7 @@ bool savePreferences(const char* path,const Preferences& p) noexcept try {
     {
         std::ofstream file(temporary,std::ios::trunc);
         file<<"height="<<p.height<<"\nfps="<<p.fps<<"\nmbps="<<p.mbps<<"\ncodec="<<static_cast<int>(p.codec)<<"\nhdr="<<static_cast<int>(p.hdr)<<"\nengine="<<static_cast<int>(p.engine)<<"\nregion="<<p.region
-            <<"\ndeadzone="<<p.deadzone<<"\nvibration="<<p.vibration<<"\nstats="<<p.stats<<"\nsounds="<<p.sounds<<"\nsync="<<static_cast<int>(p.sync)<<"\n";
+            <<"\ndeadzone="<<p.deadzone<<"\nvibration="<<p.vibration<<"\nstats="<<p.stats<<"\nsounds="<<p.sounds<<"\nremote_input="<<p.remoteInput<<"\nsync="<<static_cast<int>(p.sync)<<"\n";
         file.close();if(!file)return false;
     }
     std::error_code error;std::filesystem::rename(temporary,path,error);return !error;

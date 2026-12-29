@@ -5,6 +5,8 @@
 #include "cloud.hpp"
 #include "gfn.hpp"
 #include "input/gamepad.hpp"
+#include "input/input_queue.hpp"
+#include "input/lan_input.hpp"
 #include "input/rumble.hpp"
 #include "preferences.hpp"
 #include "stream/media.hpp"
@@ -58,15 +60,17 @@ struct Snapshot {
     bool inputReady=false,signedIn=false,canSignOut=false;
     Preferences preferences;Limits limits;    // the plan inside limits is empty until NVIDIA reports it
     std::vector<Region> regions;bool measuring=false;
+    lan::Status remoteInput;
 };
 class App {
 public:
     App(VideoSink&,AudioSink&,const Device&);
     // Alternative transport and monotonic clock for offline lifecycle tests.
     struct Services {
-        Request request;
-        void* context;
-        std::uint64_t (*clockUs)(void*);
+        Request request=nullptr;
+        void* context=nullptr;
+        std::uint64_t (*clockUs)(void*)=nullptr;
+        std::uint16_t lanInputPort=lan::defaultPort;
     };
     App(VideoSink&,AudioSink&,const Device&,Services);
     ~App();                              // same as shutdown()
@@ -91,6 +95,14 @@ public:
     // Resumes the worker and reconnects automatically if a cloud game was running before suspend.
     void resume();
     void input(const GamepadState&) noexcept;
+    // Controls whether keyboard & mouse events (LAN or local) reach the running game.
+    void setStreamingInput(bool enabled) noexcept;
+    void mouseMove(int dx,int dy) noexcept;
+    void mouseButton(std::uint8_t button,bool down) noexcept;
+    void mouseWheel(int dx,int dy) noexcept;
+    void keyState(const KeyStroke& key,bool down) noexcept;
+    void releaseAllKeys() noexcept;
+    void rotateRemoteInputPin() noexcept;
     std::optional<Rumble> takeRumble();
     Media& media() noexcept;
     // Ends the stream and the cloud session, then the worker. Blocks for up to about 8 seconds.

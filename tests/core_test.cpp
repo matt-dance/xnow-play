@@ -2,6 +2,8 @@
 // Checks for the code this port adds or changes. Upstream's own tests cover the rest.
 #include "app.hpp"
 #include "classic_dtls.hpp"
+#include "classic_input.hpp"
+#include "input/kbm_relay.hpp"
 #include "../xbox/library_grid.hpp"
 #include "../xbox/display_modes.hpp"
 #include "../xbox/pad_gate.hpp"
@@ -440,10 +442,157 @@ void catalogAndFavorites() {
         CHECK(!cloud.library().games[0].favorite&&cloud.favorites().count==1&&std::string_view(cloud.favorites().games[0].appId)=="app-old");
     }
 }
+void lanKeyboardAndMouse() {
+    // 1. KbmWireRelay -> classic::input::Codec: routes mouse moves over partial SID 6 and keys/buttons/wheel over reliable SID 0,
+    //    and releases every held key and mouse button on cancel or final=true.
+    {
+        InputQueue q;
+        KbmWireRelay relay(100);
+        q.move(10, -4);
+        q.move(5, 2); // coalesced into (15, -2)
+        q.button(1, true);
+        q.button(1, true); // duplicate ignored
+        q.wheel(0, 120);
+        q.keyState({0x57, 0x11, 0}, true);  // W down
+        q.keyState({0x57, 0x11, 0}, true);  // duplicate ignored
+        std::vector<wire::Bytes> packets;
+        CHECK(relay.drain(q, 1000, 3, false, packets) == 4 && packets.size() == 4);
+        CHECK(relay.heldKeys() == 1 && relay.heldMouseButtons() == (1u << 1));
+
+        classic::input::Codec codec;
+        std::vector<classic::input::Encoded> encoded;
+        for (const auto& p : packets) {
+            CHECK(codec.encode(p.data(), p.size(), 1000, encoded) == classic::input::Error::none);
+        }
+        CHECK(encoded.size() == 4);
+        CHECK(encoded[0].type == classic::input::typeMouseRelative && encoded[0].route == classic::input::Route::controlPartial);
+        CHECK(encoded[1].type == classic::input::typeMouseButtonDown && encoded[1].route == classic::input::Route::controlReliable);
+        CHECK(encoded[2].type == classic::input::typeMouseWheel && encoded[2].route == classic::input::Route::controlReliable);
+        CHECK(encoded[3].type == classic::input::typeKeyDown && encoded[3].route == classic::input::Route::controlReliable);
+
+        // final=true releases both W and Left Mouse cleanly.
+        packets.clear();
+        CHECK(relay.drain(q, 2000, 3, true, packets) == 2 && packets.size() == 2);
+        CHECK(relay.heldKeys() == 0 && relay.heldMouseButtons() == 0);
+        encoded.clear();
+        for (const auto& p : packets) {
+            CHECK(codec.encode(p.data(), p.size(), 2000, encoded) == classic::input::Error::none);
+        }
+        CHECK(encoded.size() == 2 && encoded[0].type == classic::input::typeKeyUp && encoded[1].type == classic::input::typeMouseButtonUp);
+    }
+
+    // 2. AEAD packet sealing/opening, tamper detection, and 64-packet sliding replay window.
+    {
+        std::uint8_t salt[16]{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+        std::uint8_t nonce[16]{16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1};
+        std::uint8_t key1[32]{}, key2[32]{};
+        lan::deriveSessionKey("4829", salt, nonce, key1);
+        lan::deriveSessionKey("4828", salt, nonce, key2);
+        CHECK(std::memcmp(key1, key2, 32) != 0);
+
+        lan::LanEvent in[2]{};
+        in[0] = {lan::EventKind::mouseMove, 0, 0, 0, static_cast<std::uint16_t>(-12), static_cast<std::uint16_t>(34)};
+        in[1] = {lan::EventKind::keyState, 1, modifierShift, 0, 0x41, 0x1E};
+        std::uint8_t pkt[256]{};
+        const std::size_t n = lan::sealInputPacket(key1, 0x12345678u, 7, in, 2, pkt, sizeof(pkt));
+        CHECK(n == 20 + 16 + 16);
+
+        lan::LanEvent out[lan::maxEventsPerPacket]{};
+        std::uint64_t seq = 0;
+        std::size_t cnt = 0;
+        CHECK(lan::openInputPacket(key1, 0x12345678u, pkt, n, seq, out, cnt));
+        CHECK(seq == 7 && cnt == 2 && static_cast<std::int16_t>(out[0].a) == -12 && static_cast<std::int16_t>(out[0].b) == 34);
+        CHECK(out[1].kind == lan::EventKind::keyState && out[1].down == 1 && out[1].modifiers == modifierShift && out[1].a == 0x41 && out[1].b == 0x1E);
+
+        // Wrong key or wrong token or flipped byte must fail authentication.
+        CHECK(!lan::openInputPacket(key2, 0x12345678u, pkt, n, seq, out, cnt));
+        CHECK(!lan::openInputPacket(key1, 0x12345679u, pkt, n, seq, out, cnt));
+        pkt[n - 1] ^= 0x01;
+        CHECK(!lan::openInputPacket(key1, 0x12345678u, pkt, n, seq, out, cnt));
+        pkt[n - 1] ^= 0x01;
+        pkt[22] ^= 0x80;
+        CHECK(!lan::openInputPacket(key1, 0x12345678u, pkt, n, seq, out, cnt));
+
+        lan::ReplayWindow rw;
+        CHECK(!rw.accept(0));
+        CHECK(rw.accept(1) && !rw.accept(1));
+        CHECK(rw.accept(10) && rw.accept(5) && !rw.accept(5));
+        CHECK(rw.accept(80) && !rw.accept(16) && rw.accept(17));
+    }
+
+    // 3. Real loopback UDP end-to-end: discovery, wrong-PIN auto-rotation, encrypted events, forwarding gate, RTT ping, and clean disconnect.
+    {
+        InputQueue q;
+        std::atomic_uint wakes{0}, statusUpdates{0};
+        lan::Receiver rx;
+        CHECK(rx.start(0, "Xbox Series X", q,
+                       [](void* p) noexcept { static_cast<std::atomic_uint*>(p)->fetch_add(1, std::memory_order_relaxed); }, &wakes,
+                       [](void* p) noexcept { static_cast<std::atomic_uint*>(p)->fetch_add(1, std::memory_order_relaxed); }, &statusUpdates));
+        const std::uint16_t port = rx.boundPort();
+        CHECK(port != 0 && rx.running());
+        const auto s0 = rx.status();
+        CHECK(s0.enabled && !s0.connected && s0.pin.size() == 4);
+
+        std::vector<lan::DiscoveredConsole> found;
+        CHECK(lan::Sender::discover(found, 500, port, "127.0.0.1") && found.size() == 1);
+        CHECK(found[0].name == "Xbox Series X" && found[0].port == port && !found[0].busy);
+
+        // 5 wrong PIN attempts must fail and automatically rotate the PIN.
+        const std::string wrongPin = (s0.pin == "0000") ? "9999" : "0000";
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            lan::Sender bad;
+            std::string err;
+            CHECK(!bad.connect("127.0.0.1", port, wrongPin, "Intruder", 400, &err));
+        }
+        const auto sAfterWrong = rx.status();
+        CHECK(sAfterWrong.enabled && !sAfterWrong.connected && sAfterWrong.pin.size() == 4);
+
+        // Connect with the current valid PIN.
+        lan::Sender tx;
+        std::string err;
+        CHECK(tx.connect("127.0.0.1", port, sAfterWrong.pin, "MacBook-Pro", 800, &err));
+        CHECK(eventually([&] { const auto st = rx.status(); return st.connected && st.peerName == "MacBook-Pro"; }));
+
+        // Measure encrypted loopback RTT.
+        double rttMs = -1;
+        CHECK(tx.ping(500, rttMs) && rttMs >= 0.0 && rttMs < 50.0);
+        std::printf("encrypted LAN KBM loopback RTT: %.3f ms\n", rttMs);
+
+        // With forwarding off, events stay authenticated (connection alive) but do NOT enter the game queue.
+        rx.setForwarding(false);
+        CHECK(tx.sendMouseMove(25, -10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        CHECK(q.size() == 0 && rx.status().connected);
+
+        // Enable forwarding -> events arrive immediately and wake the stream!
+        rx.setForwarding(true);
+        const unsigned wakesBefore = wakes.load();
+        CHECK(tx.sendMouseMove(12, -8));
+        CHECK(tx.sendMouseButton(1, true));
+        CHECK(tx.sendMouseWheel(0, 120));
+        CHECK(tx.sendKey(0x41, 0x1E, modifierCtrl, true));
+        CHECK(eventually([&] { return q.size() == 4 && wakes.load() > wakesBefore; }));
+
+        KbmWireRelay relay(100);
+        std::vector<wire::Bytes> wirePackets;
+        CHECK(relay.drain(q, 5000, 3, false, wirePackets) == 4 && relay.heldKeys() == 1 && relay.heldMouseButtons() == (1u << 1));
+
+        // Disabling forwarding (e.g., opening Quick Menu) immediately cancels/releases all held keys & buttons.
+        rx.setForwarding(false);
+        wirePackets.clear();
+        CHECK(relay.drain(q, 6000, 3, false, wirePackets) == 2 && relay.heldKeys() == 0 && relay.heldMouseButtons() == 0);
+
+        // Clean disconnect notifies receiver immediately.
+        tx.disconnect();
+        CHECK(eventually([&] { return !rx.status().connected; }));
+        rx.stop();
+        CHECK(!rx.running() && !rx.status().enabled);
+    }
+}
 int main() {
     const auto root=(std::filesystem::temp_directory_path()/"opennow-core-test").string();
     std::filesystem::create_directories(root);
     opennow_set_paths(root.c_str(),"core/assets");opennow_open_log("test.log",1);
-    concurrentReplies();concurrentTls();signInRetries();libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);catalogAndFavorites();sockets();plan();lifecycle();
+    concurrentReplies();concurrentTls();signInRetries();libraryNavigation();gamepad();padGate();store(root);audioBlock();media();preferences(root);catalogAndFavorites();lanKeyboardAndMouse();sockets();plan();lifecycle();
     std::puts("core tests passed");
 }

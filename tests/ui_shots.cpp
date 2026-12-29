@@ -152,6 +152,10 @@ void all(Canvas& c) {
     auto fourK=home;fourK.limits.device={Console::seriesX,true,true,true,true,3840,2160,120,true,false};
     fourK.preferences=presetFor(Preset::best,fourK.limits,{});
     ui.settingRow=static_cast<unsigned>(Setting::hdr);c.shot("16b-settings-4k",fourK,ui);
+    auto kbmWait=home;kbmWait.preferences.remoteInput=true;kbmWait.remoteInput={true,false,"4829","",opennow::lan::defaultPort,0};
+    ui.settingRow=static_cast<unsigned>(Setting::remoteInput);c.shot("16c-settings-kbm-pin",kbmWait,ui);
+    auto kbmOn=kbmWait;kbmOn.remoteInput.connected=true;kbmOn.remoteInput.peerName="MacBook-Pro";
+    c.shot("16d-settings-kbm-connected",kbmOn,ui);
     ui={};v={};v.screen=Screen::signIn;v.message="Sign in to play your games.";c.shot("17-sign-in",v,ui);
     v.code="ABCD1234";v.url="https://nvidia.com/activate";v.qrUrl="https://login.nvidia.com/activate?code=ABCD1234";v.expiresIn=583;v.canSignOut=true;c.shot("18-sign-in-code",v,ui);
     v=home;v.screen=Screen::loading;v.games.clear();v.message="Loading your library...";c.shot("19-loading",v,ui);
@@ -161,6 +165,11 @@ void all(Canvas& c) {
     v.screen=Screen::streaming;v.games.clear();v.inputReady=true;v.shownFps=119;v.rttMs=23;v.receivedMbps=61.4;v.queueUs=900;v.decodeUs=4100;v.renderUs=2300;
     v.limits.device=fourK.limits.device;v.limits.device.outputHdr=true;v.streamHeight=2160;v.streamFps=120;v.streamHdr=true;v.hdrActive=true;
     v.preferences.stats=true;c.shot("23-statistics",v,ui);ui.quickMenu=true;c.shot("24-quick-menu",v,ui);ui.quickRow=2;v.preferences.sync=SyncMode::vrr;c.shot("25-quick-menu-sync",v,ui);
+    ui.quickRow=static_cast<unsigned>(QuickRow::remoteInput);v.preferences.remoteInput=true;v.remoteInput={true,false,"4829","",opennow::lan::defaultPort,0};
+    c.shot("25b-quick-menu-kbm",v,ui);
+    v.remoteInput.connected=true;v.remoteInput.peerName="MacBook-Pro";
+    c.shot("25c-quick-menu-kbm-connected",v,ui);
+    v.preferences.remoteInput=false;v.remoteInput={};
     ui.dialog=Dialog::endGame;c.shot("26-end-game",v,ui);ui={};ui.exitHold=.6f;v.preferences.stats=false;c.shot("27-hold-to-end",v,ui);
     ui={};v.inputReady=false;c.shot("28-connecting-controller",v,ui);
 }

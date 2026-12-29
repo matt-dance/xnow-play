@@ -20,6 +20,7 @@ add_library(core STATIC
     core/src/classic_audio.cpp core/src/classic_control.cpp core/src/classic_dtls.cpp core/src/classic_input.cpp
     core/src/classic_media.cpp core/src/classic_probe.cpp core/src/classic_rtsp.cpp core/src/classic_sctp.cpp
     core/src/classic_stream.cpp core/src/native_transport.cpp
+    core/src/input/lan_input.cpp
     core/src/random.cpp core/src/secure_store.cpp
     core/src/stream/audio_receiver.cpp core/src/stream/media.cpp core/src/stream/nvst_sdp.cpp
     core/src/stream/sdp.cpp core/src/stream/stream.cpp core/src/stream/WebSocketClient.cpp)
@@ -51,6 +52,13 @@ else()
     endif()
     add_executable(xnow-cli cli/main.cpp)
     target_link_libraries(xnow-cli PRIVATE core)
+    add_executable(xnow-kbm tools/xnow_kbm.cpp)
+    target_link_libraries(xnow-kbm PRIVATE core)
+    if(WIN32)
+        target_link_libraries(xnow-kbm PRIVATE user32)
+    elseif(APPLE)
+        target_link_libraries(xnow-kbm PRIVATE "-framework ApplicationServices" "-framework CoreFoundation")
+    endif()
     enable_testing()
     foreach(part audio control input media probe rtsp sctp stream)
         add_executable(classic-${part}-test tests/classic_${part}_test.cpp)

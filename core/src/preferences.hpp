@@ -32,7 +32,7 @@ struct Preferences {
     EngineChoice engine=EngineChoice::automatic;
     std::string region;                       // empty: NVIDIA chooses
     int deadzone=8;                           // percent
-    bool vibration=true,stats=false,sounds=true;
+    bool vibration=true,stats=false,sounds=true,remoteInput=false;
     SyncMode sync=SyncMode::vsync;
     bool operator==(const Preferences&) const=default;
 };
@@ -41,7 +41,7 @@ struct Region { std::string name; unsigned latencyMs=0; bool operator==(const Re
 struct Limits { Device device; Subscription plan; };
 enum class Preset { compatible, balanced, best, custom };
 // In the order they are listed.
-enum class Setting { preset, resolution, frameRate, bitrate, codec, hdr, engine, region, sync, stats, sounds, deadzone, vibration, count };
+enum class Setting { preset, resolution, frameRate, bitrate, codec, hdr, engine, region, sync, stats, sounds, deadzone, vibration, remoteInput, count };
 // False for picture settings, which are part of the request for the next game.
 constexpr bool appliesInGame(Setting s) noexcept {return s>=Setting::sync;}
 

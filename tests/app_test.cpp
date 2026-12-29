@@ -384,11 +384,31 @@ int main() {
     auto second=screen(app,Screen::library);
     CHECK(second.games.size()==1&&second.games[0].title=="Beta"&&std::string_view(second.limits.plan.tier)=="FREE");
     CHECK(server.deletes==3&&std::filesystem::exists(path));
+    // Network KBM toggle in App starts encrypted LAN receiver, pairs with sender, rotates PIN, and never logs PIN or IPs.
+    std::string usedPin;
+    {
+        Device d{};d.console=Console::seriesX;Sinks kbmSinks;
+        App kbmApp(kbmSinks,kbmSinks,d,{Server::request,&server,Server::clock,0});
+        kbmApp.start();
+        auto p=kbmApp.snapshot().preferences;p.remoteInput=true;
+        kbmApp.setPreferences(p);
+        auto st=waitFor(kbmApp,[](const Snapshot& v){return v.remoteInput.enabled&&v.remoteInput.port!=0&&v.remoteInput.pin.size()==4;});
+        usedPin=st.remoteInput.pin;
+        lan::Sender sender;std::string err;
+        CHECK(sender.connect("127.0.0.1",st.remoteInput.port,usedPin,"TestPC",800,&err));
+        waitFor(kbmApp,[](const Snapshot& v){return v.remoteInput.connected&&v.remoteInput.peerName=="TestPC";});
+        kbmApp.rotateRemoteInputPin();
+        waitFor(kbmApp,[](const Snapshot& v){return v.remoteInput.enabled&&!v.remoteInput.connected;});
+        p.remoteInput=false;kbmApp.setPreferences(p);
+        waitFor(kbmApp,[](const Snapshot& v){return !v.remoteInput.enabled;});
+        kbmApp.shutdown();
+    }
     app.shutdown();
     opennow_close_log();
     std::ifstream file(root/"app.log");
     std::string log((std::istreambuf_iterator<char>(file)),{});
     CHECK(log.find("LAUNCH failed")!=log.npos&&log.find("192.0.2.1")==log.npos&&log.find("seat5")==log.npos);
+    CHECK(log.find("127.0.0.1")==log.npos&&log.find("KBM receiver enabled")!=log.npos&&log.find("KBM sender connected")!=log.npos);
     file.close();
     for(int i=0;i<3;++i){opennow_open_log("app.log",0);opennow_media_note("APP start");opennow_close_log();}
     std::ifstream original(root/"app.log.prev3");

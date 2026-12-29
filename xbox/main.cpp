@@ -321,9 +321,9 @@ private:
     void passThrough(bool on,const opennow::GamepadState& pad) {
         std::lock_guard guard(gateLock_);
         if(gate_.isOpen()==on)return;
-        if(on){gate_.open(pad.buttons);if(inputWake_)SetEvent(inputWake_);return;}
+        if(on){gate_.open(pad.buttons);if(app_)app_->setStreamingInput(true);if(inputWake_)SetEvent(inputWake_);return;}
         opennow::GamepadState neutral;neutral.connected=pad.connected; // still connected, or games pause or lose it
-        gate_.close();if(app_)app_->input(neutral);
+        gate_.close();if(app_){app_->setStreamingInput(false);app_->input(neutral);}
     }
     void startInputThread() {
         stopInput_.store(false,std::memory_order_relaxed);
@@ -334,6 +334,7 @@ private:
         if(inputWake_)SetEvent(inputWake_);
         if(inputThread_.joinable())inputThread_.join();
         std::lock_guard guard(gateLock_);gate_.close();
+        if(app_)app_->setStreamingInput(false);
     }
     // Dedicated 250 Hz high-priority controller polling thread while streaming, decoupled from render VSync.
     void inputLoop() {

@@ -55,7 +55,8 @@ Changes are saved at once. Picture settings apply to the next game you start, th
 | Connection | Automatic (NVIDIA's native connection first, WebRTC if it cannot start) or WebRTC only |
 | Data center | Automatic, or any NVIDIA offers your account, with measured delay |
 | Display sync | VSync, VSync at 120 Hz, VRR |
-| Also | Stream statistics, stick dead zone, vibration |
+| Network KBM | Off / On: encrypted local-network UDP bridge for a computer's keyboard & mouse (`xnow-kbm`, 4-digit PIN) |
+| Also | Stream statistics, menu sounds, stick dead zone, vibration |
 
 **To test 4K120**, select **3840 x 2160**, then **120 FPS** with **Automatic (HEVC)**. This sets a
 100 Mb/s ceiling. 4K always uses NVIDIA's native connection (NVST) and has no WebRTC fallback.
@@ -119,7 +120,7 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 ## Known limits
 
 - SDR and stereo only. WebRTC goes up to 1440p120. The native connection does not work at 1080p120.
-- No keyboard or mouse.
+- Keyboard and mouse work over the encrypted local-network bridge (`Network KBM` + `xnow-kbm`); direct USB mouse capture on Xbox is not wired yet.
 - One controller.
 - Plans whose queue shows ads cannot start a game, because the app does not play them.
 - If the app is killed, it retries cleanup of its recorded session when the owner signs back in.

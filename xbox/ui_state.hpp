@@ -3,7 +3,7 @@
 #include <string>
 enum class ConsoleTab : unsigned { favorites, myLibrary, allGames, search, settings, count };
 enum class Dialog { none, details, account, endGame };
-enum class QuickRow : unsigned { resume, stats, sync, endGame, count };
+enum class QuickRow : unsigned { resume, stats, sync, remoteInput, endGame, count };
 enum class UiSound : unsigned { none, focusMove, tabSwitch, select, back, toggle, quickMenu, launchGame, errorSoft };
 // What the controller has selected. Everything else on screen comes from opennow::Snapshot.
 struct UiState {

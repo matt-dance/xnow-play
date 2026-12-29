@@ -79,10 +79,13 @@ bool Navigation::game(const Snapshot& view,const Input& in,std::uint16_t buttons
     const auto row=static_cast<QuickRow>(ui_.quickRow);const bool choose=in.pressed&padA;
     if((in.pressed&padB)||(choose&&row==QuickRow::resume)){ui_.quickMenu=false;cue(UiSound::back);return true;}
     if(choose&&row==QuickRow::endGame){ui_.dialog=Dialog::endGame;ui_.dialogFocus=0;cue(UiSound::select);}
-    else if((choose||in.dx)&&(row==QuickRow::stats||row==QuickRow::sync)) {
+    else if((choose||in.dx)&&(row==QuickRow::stats||row==QuickRow::sync||row==QuickRow::remoteInput)) {
         auto p=view.preferences;
-        change(p,row==QuickRow::stats?Setting::stats:Setting::sync,in.dx?in.dx:1,view.limits,view.regions);
+        const auto s=row==QuickRow::stats?Setting::stats:row==QuickRow::sync?Setting::sync:Setting::remoteInput;
+        change(p,s,in.dx?in.dx:1,view.limits,view.regions);
         if(!(p==view.preferences)){app.setPreferences(p);cue(UiSound::toggle);}
+    } else if((in.pressed&padX)&&row==QuickRow::remoteInput&&view.remoteInput.enabled) {
+        app.rotateRemoteInputPin();cue(UiSound::toggle);
     }
     return false;
 }
@@ -145,7 +148,10 @@ void Navigation::menus(const Snapshot& view,const Input& in,App& app) {
             if(!(p==view.preferences)){app.setPreferences(p);cue(UiSound::toggle);}
             else cue(UiSound::errorSoft);
         }
-        if((in.pressed&padX)&&!view.measuring){app.measureRegions();cue(UiSound::select);}
+        if(in.pressed&padX) {
+            if(static_cast<Setting>(ui_.settingRow)==Setting::remoteInput&&view.remoteInput.enabled){app.rotateRemoteInputPin();cue(UiSound::toggle);}
+            else if(!view.measuring){app.measureRegions();cue(UiSound::select);}
+        }
         if(in.pressed&padB)switchTab(beforeSettings_,app);
         return;
     }

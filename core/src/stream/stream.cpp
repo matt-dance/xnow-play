@@ -310,11 +310,10 @@ void Stream::input(const GamepadState& state,std::uint64_t now){if(!inputReady_|
  if(!sendInput(wire::gamepad(state,protocol_,inputTime(now)),true,meaningful))return;
  previousInput_=state;inputSeen_=true;
  lastInput_=now;
- ++inputPackets_;
 }
 bool Stream::sendInput(const wire::Bytes& bytes,bool partial,bool meaningful){
  if(!pc_||!inputReady_||failed_||peer_connection_datachannel_send_binary_sid(pc_,reinterpret_cast<char*>(const_cast<std::uint8_t*>(bytes.data())),bytes.size(),partial?partialInputSid:inputSid)<0)return false;
- if(meaningful)sessionTimer_.active=false;return true;
+ if(meaningful)sessionTimer_.active=false;++inputPackets_;return true;
 }
 bool Stream::releaseKey(std::uint64_t now){
  if(keyHeld_){

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.hpp"
 #include "http.hpp"
+#include "input/kbm_relay.hpp"
 #include "native_transport.hpp"
 #include "platform.h"
 #include "random.hpp"
@@ -116,8 +117,11 @@ struct App::Worker {
     Http http,refreshHttp;
     Media media;Stream stream;Login login;Cloud cloud;
     char device[37]{};
-    std::thread thread;std::atomic_bool quit{false},suspending{false},parked{false};
+    std::thread thread;std::atomic_bool quit{false},suspending{false},parked{false},kbmPassThrough{false};
     WakeSignal wake;
+    InputQueue kbmQueue;
+    std::mutex lanOpLock;
+    lan::Receiver lanInput;
     mutable std::mutex lock; // guards the fields down to `gamesShown`
     std::condition_variable wakeCv,parkCv;
     Snapshot view;Preferences wanted;Device wantedDevice;std::deque<Command> commands;GamepadState pad;std::optional<Rumble> rumble;
@@ -133,6 +137,30 @@ struct App::Worker {
     SuspendedSession suspended;
     std::vector<StreamSettings> nativeFailed; // modes that fell back since the app started
     std::uint64_t nextStats=0,nextCleanup=0;unsigned lastFrames=0,lastBytes=0,lastShown=0,lastInputs=0;std::string stats;
+
+    void syncLanInput(bool wantEnabled) {
+        std::lock_guard op(lanOpLock);
+        const bool active=wantEnabled&&!quit.load(std::memory_order_acquire)&&!suspending.load(std::memory_order_acquire);
+        if(active) {
+            if(!lanInput.running()) {
+                std::string name;{std::lock_guard g(lock);name=consoleName(wantedDevice.console);}
+                const auto onInput=[](void* p) noexcept {static_cast<Worker*>(p)->wake.signal();};
+                const auto onStatus=[](void* p) noexcept {
+                    auto& w=*static_cast<Worker*>(p);
+                    auto s=w.lanInput.status();
+                    std::lock_guard g(w.lock);
+                    w.view.remoteInput=std::move(s);
+                };
+                lanInput.setForwarding(kbmPassThrough.load(std::memory_order_acquire));
+                lanInput.start(services_.lanInputPort,name.c_str(),kbmQueue,onInput,this,onStatus,this);
+            }
+        } else if(lanInput.running()) {
+            lanInput.stop();
+        }
+        auto s=lanInput.status();
+        std::lock_guard g(lock);
+        view.remoteInput=std::move(s);
+    }
 
     void post(Kind kind,int value=0,std::string text={}) {
         {std::lock_guard g(lock);commands.push_back({kind,value,std::move(text)});}
@@ -377,7 +405,8 @@ struct App::Worker {
             Worker& w;NativeTransport& transport;
             GamepadState last{};std::uint64_t sent=0,refresh=0;
             bool seen=false,streaming=false;unsigned inputs=0;
-        } play{*this,transport};
+            KbmWireRelay kbm;
+        } play{*this,transport,{},0,0,false,false,0,KbmWireRelay{settings.mouse_sensitivity}};
         auto& hooks=env.session;hooks.context=&play;
         hooks.stopRequested=[](void* p){
             auto& a=*static_cast<Play*>(p);auto& w=a.w;
@@ -408,7 +437,9 @@ struct App::Worker {
             auto& w=static_cast<Play*>(p)->w;std::lock_guard g(w.lock);w.view.inputReady=ready;
         };
         hooks.collectInput=[](void* p,std::uint64_t stamp,bool final,std::vector<wire::Bytes>& packets){
-            auto& a=*static_cast<Play*>(p);GamepadState pad;
+            auto& a=*static_cast<Play*>(p);
+            a.inputs+=a.kbm.drain(a.w.kbmQueue,stamp,3,final,packets);
+            GamepadState pad;
             if(!final){std::lock_guard g(a.w.lock);pad=a.w.pad;}
             const bool immediate=final||!a.seen||pad.buttons!=a.last.buttons||pad.triggers!=a.last.triggers||
                 pad.connected!=a.last.connected||(pad.neutral()&~a.last.neutral());
@@ -579,6 +610,7 @@ struct App::Worker {
             Preferences next;{std::lock_guard g(lock);next=wanted;}
             if(next==preferences)break;
             preferences=next;
+            syncLanInput(preferences.remoteInput);
             if(!savePreferences(opennow_storage_file("settings.txt"),preferences))opennow_media_note("SETTINGS could not be saved");
             break;
         }
@@ -651,7 +683,7 @@ struct App::Worker {
         bool busy=false;
         if(stream.active()) {
             GamepadState state;{std::lock_guard g(lock);state=pad;}
-            stream.input(state,now);busy=stream.tick(now);
+            stream.input(state,now);stream.events(kbmQueue,now);busy=stream.tick(now);
             Rumble r;if(stream.takeRumble(r)){std::lock_guard g(lock);rumble=r;}
         }
         if(stream.failed()) {
@@ -761,6 +793,7 @@ struct App::Worker {
         }
     }
     void parkForBackground() {
+        syncLanInput(false);
         if(!suspended.active&&*cloud.session().id&&!nativeSeat) {
             opennow_media_note("SESSION pausing WebRTC stream for background (keeping cloud seat alive)");
             suspended={true,false,cloud.session().id,cloud.controlBase(),cloud.view().current,cloud.session().settings};
@@ -778,7 +811,12 @@ struct App::Worker {
             wakeCv.wait(g,[this]{return !suspending.load(std::memory_order_acquire)||quit.load();});
             parked.store(false,std::memory_order_release);
         }
-        if(quit||!suspended.active)return;
+        if(quit)return;
+        {
+            bool wantRemote=false;{std::lock_guard g(lock);wantRemote=wanted.remoteInput;}
+            syncLanInput(wantRemote);
+        }
+        if(!suspended.active)return;
         auto seat=std::exchange(suspended,{});
         if(login.view().state!=State::authenticated)return;
         {
@@ -817,6 +855,7 @@ struct App::Worker {
         if(id.empty()||!http.ready()||!refreshHttp.ready()){show(Screen::error,"Could not start secure networking");return;}
         std::memcpy(device,id.c_str(),sizeof(device));
         login.restore(device,clockUs()/1000000);
+        {bool wantRemote=false;{std::lock_guard g(lock);wantRemote=wanted.remoteInput;}syncLanInput(wantRemote);}
         while(!quit) {
             wake.consume();
             if(suspending.load(std::memory_order_acquire)) {
@@ -833,6 +872,7 @@ struct App::Worker {
                 wakeCv.wait_for(g,std::chrono::milliseconds(10),[this]{return quit.load()||suspending.load(std::memory_order_acquire)||!commands.empty();});
             }
         }
+        syncLanInput(false);
         refreshHttp.cancelled=true;login.finishAsync(clockUs()/1000000);
         stream.stop();
         if(*cloud.session().id)endSession();
@@ -916,11 +956,14 @@ void App::measureRegions() {
     worker_->wake.signal();worker_->wakeCv.notify_one();
 }
 void App::setPreferences(const Preferences& p) {
+    bool remoteChanged=false;
     {
         std::lock_guard g(worker_->lock);auto& w=*worker_;
+        remoteChanged=w.wanted.remoteInput!=p.remoteInput;
         w.view.preferences=w.wanted=p; // shown at once, saved by the worker
         if(w.commands.empty()||w.commands.back().kind!=Worker::Kind::preferences)w.commands.push_back({Worker::Kind::preferences,0});
     }
+    if(remoteChanged)worker_->syncLanInput(p.remoteInput);
     worker_->wake.signal();worker_->wakeCv.notify_one();
 }
 void App::setDevice(const Device& d) {
@@ -946,6 +989,39 @@ void App::input(const GamepadState& s) noexcept {
     bool wakeNeeded=false;
     {std::lock_guard g(worker_->lock);wakeNeeded=!(worker_->pad==s);worker_->pad=s;}
     if(wakeNeeded)worker_->wake.signal();
+}
+void App::setStreamingInput(bool enabled) noexcept {
+    const bool prev=worker_->kbmPassThrough.exchange(enabled,std::memory_order_acq_rel);
+    worker_->lanInput.setForwarding(enabled);
+    if(prev&&!enabled) {
+        worker_->kbmQueue.cancel();
+        worker_->wake.signal();
+    }
+}
+void App::mouseMove(int dx,int dy) noexcept {
+    if(!dx&&!dy)return;
+    worker_->kbmQueue.move(dx,dy);
+    worker_->wake.signal();
+}
+void App::mouseButton(std::uint8_t button,bool down) noexcept {
+    if(worker_->kbmQueue.button(button,down))worker_->wake.signal();
+}
+void App::mouseWheel(int dx,int dy) noexcept {
+    if((dx||dy)&&worker_->kbmQueue.wheel(dx,dy))worker_->wake.signal();
+}
+void App::keyState(const KeyStroke& key,bool down) noexcept {
+    if(worker_->kbmQueue.keyState(key,down))worker_->wake.signal();
+}
+void App::releaseAllKeys() noexcept {
+    worker_->kbmQueue.cancel();
+    worker_->wake.signal();
+}
+void App::rotateRemoteInputPin() noexcept {
+    std::lock_guard op(worker_->lanOpLock);
+    worker_->lanInput.rotatePin();
+    auto s=worker_->lanInput.status();
+    std::lock_guard g(worker_->lock);
+    worker_->view.remoteInput=std::move(s);
 }
 std::optional<Rumble> App::takeRumble() {std::lock_guard g(worker_->lock);auto r=worker_->rumble;worker_->rumble.reset();return r;}
 Media& App::media() noexcept {return worker_->media;}
@@ -974,9 +1050,10 @@ void App::resume() {
     w.wake.signal();w.wakeCv.notify_one();
 }
 void App::shutdown() noexcept {
-    if(!worker_||!worker_->thread.joinable())return;
+    if(!worker_)return;
     {std::lock_guard g(worker_->lock);worker_->quit=true;worker_->suspending.store(false,std::memory_order_release);worker_->http.cancelled=true;}
     worker_->wake.signal();worker_->wakeCv.notify_one();
-    worker_->thread.join();
+    if(worker_->thread.joinable())worker_->thread.join();
+    worker_->syncLanInput(false);
 }
 }

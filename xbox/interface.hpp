@@ -43,8 +43,10 @@ private:
     struct Hint {std::vector<Glyph> glyphs;std::string label;};
     struct Art {winrt::com_ptr<ID2D1Bitmap1> bitmap;std::uint64_t added=0,used=0;};
     struct Overlay {
-        bool stats=false,savedStats=false,connecting=false,quick=false,hdr=false;unsigned row=0;Dialog dialog=Dialog::none;unsigned focus=0;int hold=0;
+        bool stats=false,savedStats=false,connecting=false,quick=false,hdr=false,remoteEnabled=false,remoteConnected=false;
+        unsigned row=0;Dialog dialog=Dialog::none;unsigned focus=0;int hold=0;
         int fps=0,rtt=0,mbps=0;opennow::SyncMode sync{};
+        std::array<char,8> remotePin{};std::array<char,32> remotePeer{};
         bool operator==(const Overlay&) const=default;
     };
     using Font=winrt::com_ptr<IDWriteTextFormat>;

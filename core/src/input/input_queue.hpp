@@ -16,7 +16,7 @@ struct InputEvent {
 };
 class InputQueue {
 public:
-    static constexpr unsigned capacity=32, keyLimit=capacity/2, moveLimit=65535;
+    static constexpr unsigned capacity=128, keyLimit=capacity/2, moveLimit=65535;
     InputQueue() noexcept {pthread_mutex_init(&lock_,nullptr);}
     ~InputQueue() {pthread_mutex_destroy(&lock_);}
     InputQueue(const InputQueue&)=delete;

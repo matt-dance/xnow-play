@@ -428,7 +428,12 @@ Interface::Overlay Interface::overlay(const Snapshot& v,const UiState& ui) noexc
     Overlay o;if(v.screen!=Screen::streaming)return o;
     o.stats=v.preferences.stats&&!ui.quickMenu;o.connecting=!v.inputReady;o.quick=ui.quickMenu;
     o.hold=ui.exitHold>.17f?static_cast<int>(ui.exitHold*60):0;
-    if(o.quick){o.row=ui.quickRow;o.dialog=ui.dialog;o.focus=ui.dialogFocus;o.sync=v.preferences.sync;o.savedStats=v.preferences.stats;o.hdr=v.hdrActive;}
+    if(o.quick){
+        o.row=ui.quickRow;o.dialog=ui.dialog;o.focus=ui.dialogFocus;o.sync=v.preferences.sync;o.savedStats=v.preferences.stats;o.hdr=v.hdrActive;
+        o.remoteEnabled=v.remoteInput.enabled;o.remoteConnected=v.remoteInput.connected;
+        std::memcpy(o.remotePin.data(),v.remoteInput.pin.data(),std::min(o.remotePin.size()-1,v.remoteInput.pin.size()));
+        std::memcpy(o.remotePeer.data(),v.remoteInput.peerName.data(),std::min(o.remotePeer.size()-1,v.remoteInput.peerName.size()));
+    }
     if(o.quick||o.stats){o.fps=v.shownFps;o.rtt=v.rttMs;o.mbps=static_cast<int>(v.receivedMbps*10);}
     return o;
 }
@@ -569,7 +574,8 @@ void Interface::footer(const Snapshot& v,const UiState& ui) {
     line(contentX,954,contentX+contentW,954,1.5f,ink.with(.15f));
     std::vector<Hint> actions;
     if(ui.tab==ConsoleTab::settings) {
-        actions={{{Glyph::a},"Change"},{{Glyph::x},"Measure delay"},{{Glyph::b},"Back"}};
+        const bool kbmPin=static_cast<opennow::Setting>(ui.settingRow)==opennow::Setting::remoteInput&&v.remoteInput.enabled;
+        actions={{{Glyph::a},"Change"},{{Glyph::x},kbmPin?"New PIN":"Measure delay"},{{Glyph::b},"Back"}};
     } else if(searching(ui)) {
         actions={{{Glyph::a},"Type"},{{Glyph::y},"Search"},{{Glyph::x},"Clear"},{{Glyph::b},"Back"}};
     } else if(!v.games.empty()&&!v.catalogLoading) {
@@ -712,15 +718,20 @@ void Interface::search(const Snapshot& v,const UiState& ui) {
     }
 }
 void Interface::settings(const Snapshot& v,unsigned selected) {
-    constexpr float rowH=48,listW=1072;
-    const auto rows=opennow::settingRows(v.preferences,v.limits,v.regions);
-    const auto heading=[](unsigned row)->const char*{return row==static_cast<unsigned>(opennow::Setting::preset)?"Picture":row==static_cast<unsigned>(opennow::Setting::sync)?"While playing":row==static_cast<unsigned>(opennow::Setting::deadzone)?"Controller":nullptr;};
+    constexpr float rowH=45,listW=1072;
+    auto rows=opennow::settingRows(v.preferences,v.limits,v.regions);
+    const auto kbmIndex=static_cast<std::size_t>(opennow::Setting::remoteInput);
+    if(kbmIndex<rows.size()&&v.remoteInput.enabled) {
+        if(v.remoteInput.connected)rows[kbmIndex].value="On · "+v.remoteInput.peerName;
+        else if(!v.remoteInput.pin.empty())rows[kbmIndex].value="On · PIN "+v.remoteInput.pin;
+    }
+    const auto heading=[](unsigned row)->const char*{return row==static_cast<unsigned>(opennow::Setting::preset)?"Picture":row==static_cast<unsigned>(opennow::Setting::sync)?"While playing":row==static_cast<unsigned>(opennow::Setting::deadzone)?"Controller & input":nullptr;};
     std::vector<float> at;float y=132;
-    for(unsigned i=0;i<rows.size();++i){if(heading(i))y+=i?42.f:42.f;at.push_back(y);y+=rowH;}
+    for(unsigned i=0;i<rows.size();++i){if(heading(i))y+=38.f;at.push_back(y);y+=rowH;}
     const auto focus=follow({contentX,at[std::min<std::size_t>(selected,at.size()-1)],listW,rowH-4});
     fill(focus,tileRadius,ink.with(.11f));focusRing(focus,tileRadius);
     for(unsigned i=0;i<rows.size();++i) {
-        if(const char* name=heading(i))text(name,{contentX+20,at[i]-36,600,32},strongSmall_,accent.with(.85f));
+        if(const char* name=heading(i))text(name,{contentX+20,at[i]-33,600,30},strongSmall_,accent.with(.85f));
         const bool on=i==selected;const float middle=at[i]+rowH/2-2,end=contentX+listW-(on?56.f:20.f);
         text(rows[i].name,{contentX+20,at[i],380,rowH-6},on?item_:label_,ink);
         text(rows[i].value,{contentX+410,at[i],end-contentX-410,rowH-6},on?item_:label_,on?ink:muted,Align::right);
@@ -730,12 +741,25 @@ void Interface::settings(const Snapshot& v,unsigned selected) {
     const Box infoCard{cardX,154,cardW,760};
     fill(infoCard,panelRadius,card.with(.72f));stroke(infoCard,panelRadius,1.5f,ink.with(.1f));
     constexpr float x=cardX+28,w=cardW-56;const auto setting=static_cast<opennow::Setting>(selected);
-    text(rows[std::min<std::size_t>(selected,rows.size()-1)].name,{x,182,w,48},title_,ink);
-    text(opennow::settingHelp(setting,v.preferences,v.limits),{x,240,w,200},body_,ink);
-    text(opennow::appliesInGame(setting)?"Changes right away, even during a game.":"Applies to the next game you start.",{x,446,w,64},note_,ownedText);
-    line(x,530,x+w,530,1.5f,ink.with(.14f));
-    float factY=552;const auto fact=[&](const char* name,const std::string& value) {
-        if(value.empty())return;text(name,{x,factY,170,38},small_,muted);text(value,{x+174,factY,w-174,38},small_,ink);factY+=44;
+    text(rows[std::min<std::size_t>(selected,rows.size()-1)].name,{x,180,w,46},title_,ink);
+    text(opennow::settingHelp(setting,v.preferences,v.limits),{x,234,w,150},body_,ink);
+    if(setting==opennow::Setting::remoteInput&&v.remoteInput.enabled) {
+        const Box pinBox{x,392,w,106};
+        fill(pinBox,12,accent.with(.11f));stroke(pinBox,12,1.5f,accent.with(.42f));
+        if(v.remoteInput.connected) {
+            circle(x+22,425,5.f,accent);
+            text("Connected · "+v.remoteInput.peerName,{x+38,402,w-54,44},title_,ink);
+            text("Encrypted local UDP · Press X for a new PIN",{x+20,452,w-40,34},small_,muted);
+        } else {
+            text("PIN  "+v.remoteInput.pin,{x+20,400,w-40,48},headline_,accent);
+            text("Waiting for xnow-kbm on UDP "+number(v.remoteInput.port?v.remoteInput.port:opennow::lan::defaultPort),{x+20,454,w-40,34},small_,muted);
+        }
+    } else {
+        text(opennow::appliesInGame(setting)?"Changes right away, even during a game.":"Applies to the next game you start.",{x,438,w,64},note_,ownedText);
+    }
+    line(x,516,x+w,516,1.5f,ink.with(.14f));
+    float factY=534;const auto fact=[&](const char* name,const std::string& value) {
+        if(value.empty())return;text(name,{x,factY,170,36},small_,muted);text(value,{x+174,factY,w-174,36},small_,ink);factY+=41;
     };
     const auto& plan=v.limits.plan;const auto& device=v.limits.device;
     fact("Console",opennow::consoleName(device.console));
@@ -746,6 +770,7 @@ void Interface::settings(const Snapshot& v,unsigned selected) {
     if(plan.loaded)fact("Play time",plan.unlimited?"Unlimited":plan.remainingMinutes>=0?number(plan.remainingMinutes/60)+" h "+number(plan.remainingMinutes%60)+" min left":"");
     const auto* region=dataCenter(v);
     fact("Data center",v.measuring?"Measuring delay...":region?region->name+(region->latencyMs?", "+number(static_cast<int>(region->latencyMs))+" ms":""):v.preferences.region.empty()?"Chosen by NVIDIA":v.preferences.region);
+    fact("Network KBM",!v.remoteInput.enabled?"Off":v.remoteInput.connected?"Connected ("+v.remoteInput.peerName+")":"PIN "+v.remoteInput.pin);
 }
 void Interface::details(const Snapshot& v,unsigned selected,unsigned storeFocus) {
     if(selected>=v.games.size())return;
@@ -895,12 +920,15 @@ void Interface::quickMenu(const Snapshot& v,const UiState& ui) {
         button({x+40,y+490,inner,68},"Keep playing",ui.dialogFocus==0);button({x+40,y+572,inner,68},"End game",ui.dialogFocus==1,true);
         hints({{{Glyph::a},"Select"},{{Glyph::b},"Back"}},x+40,y+h-50);
     } else {
-        constexpr const char* names[]={"Resume","Stream statistics","Display sync","End game"};
-        const std::string values[]={"",v.preferences.stats?"Shown":"Hidden",opennow::syncModeName(v.preferences.sync),""};
-        const Box activeBox=follow({x+24,y+342+std::min(ui.quickRow,3u)*76.f,w-48,68});
+        const std::string kbmValue=!v.preferences.remoteInput?"Off":v.remoteInput.connected?"Connected":!v.remoteInput.pin.empty()?"PIN "+v.remoteInput.pin:"On";
+        constexpr const char* names[]={"Resume","Stream statistics","Display sync","Network KBM","End game"};
+        const std::string values[]={"",v.preferences.stats?"Shown":"Hidden",opennow::syncModeName(v.preferences.sync),kbmValue,""};
+        constexpr float rowY0=334,rowPitch=66,rowH=58;
+        const unsigned rowCount=static_cast<unsigned>(QuickRow::count);
+        const Box activeBox=follow({x+24,y+rowY0+std::min(ui.quickRow,rowCount-1)*rowPitch,w-48,rowH});
         fill(activeBox,tileRadius,ink.with(.11f));focusRing(activeBox,tileRadius);
-        for(unsigned i=0;i<4;++i) {
-            const Box b{x+24,y+342+i*76.f,w-48,68};const bool on=ui.quickRow==i;
+        for(unsigned i=0;i<rowCount;++i) {
+            const Box b{x+24,y+rowY0+i*rowPitch,w-48,rowH};const bool on=ui.quickRow==i;
             text(names[i],{b.x+18,b.y,240,b.h-2},on?item_:label_,ink);
             const float inset=on?48.f:18.f;
             text(values[i],{b.x+260,b.y,b.w-260-inset,b.h-2},on?item_:label_,on?ink:muted,Align::right);
@@ -910,11 +938,30 @@ void Interface::quickMenu(const Snapshot& v,const UiState& ui) {
                 chevron(end+24,b.y+b.h/2,1,accent);
             }
         }
-        if(static_cast<QuickRow>(ui.quickRow)==QuickRow::sync)text(opennow::settingHelp(opennow::Setting::sync,v.preferences,v.limits),{x+42,y+664,inner,150},note_,muted);
+        const auto focusedRow=static_cast<QuickRow>(ui.quickRow);
+        if(focusedRow==QuickRow::sync) {
+            text(opennow::settingHelp(opennow::Setting::sync,v.preferences,v.limits),{x+42,y+676,inner,130},note_,muted);
+        } else if(v.remoteInput.enabled) {
+            const Box pinBox{x+40,y+676,inner,116};
+            fill(pinBox,12,accent.with(.11f));stroke(pinBox,12,1.5f,accent.with(.42f));
+            if(v.remoteInput.connected) {
+                circle(x+62,y+710,5.f,accent);
+                text("KBM · "+v.remoteInput.peerName,{x+78,y+688,inner-54,42},title_,ink);
+                text("Encrypted local UDP · Press X for a new PIN",{x+60,y+738,inner-40,34},small_,muted);
+            } else {
+                text("KBM PIN  "+v.remoteInput.pin,{x+60,y+684,inner-40,48},headline_,accent);
+                text("Run xnow-kbm on your computer (UDP "+std::to_string(v.remoteInput.port?v.remoteInput.port:opennow::lan::defaultPort)+")",{x+60,y+740,inner-40,34},small_,muted);
+            }
+        } else if(focusedRow==QuickRow::remoteInput) {
+            text("Use a keyboard and mouse from a nearby computer over encrypted local UDP.",{x+42,y+676,inner,120},note_,muted);
+        }
         const auto stream=(v.streamHeight==2160?"4K":std::to_string(v.streamHeight)+"p")+" at "+std::to_string(v.streamFps)+" FPS"+(v.hdrActive?" HDR":"");
         if(v.streamHeight)text("Stream    "+stream,{x+42,y+816,inner,40},small_,ink);
         text("HDMI       "+output(v.limits.device),{x+42,y+858,inner,40},small_,muted);
-        hints({{{Glyph::a},"Select"},{{Glyph::b},"Back to the game"}},x+40,y+h-50);
+        std::vector<Hint> qHints{{{Glyph::a},"Select"}};
+        if(focusedRow==QuickRow::remoteInput&&v.remoteInput.enabled)qHints.push_back({{Glyph::x},"New PIN"});
+        qHints.push_back({{Glyph::b},"Back to the game"});
+        hints(qHints,x+40,y+h-50);
     }
     close();
 }
