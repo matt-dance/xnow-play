@@ -109,12 +109,12 @@ jobs:
       - name: Build and verify Xbox package
         run: |
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-            -DCMAKE_SYSTEM_NAME=WindowsStore -DCMAKE_SYSTEM_VERSION=10.0.26100.0 `
-            -DCMAKE_VS_WINDOWS_TARGET_PLATFORM_MIN_VERSION=10.0.17763.0 `
+            "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0.26100.0" `
+            "-DCMAKE_VS_WINDOWS_TARGET_PLATFORM_MIN_VERSION=10.0.17763.0" `
             "-DAPPX_VERSION=${{ steps.ver.outputs.appx }}" `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-uwp-release "-DVCPKG_OVERLAY_TRIPLETS=$PWD/triplets" `
-            -DVCPKG_MANIFEST_INSTALL=OFF "-DVCPKG_INSTALLED_DIR=$PWD/vcpkg_installed"
+            "-DVCPKG_TARGET_TRIPLET=x64-uwp-release" "-DVCPKG_OVERLAY_TRIPLETS=$PWD/triplets" `
+            "-DVCPKG_MANIFEST_INSTALL=OFF" "-DVCPKG_INSTALLED_DIR=$PWD/vcpkg_installed"
           if ($LASTEXITCODE) { exit 1 }
           # Dev Mode consoles accept any self-signed certificate matching the manifest's publisher.
           $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=XNOW' -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}')
@@ -151,7 +151,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-14, triplet: arm64-osx, out: xnow-kbm-macos-arm64 }
+          - { os: macos-latest, triplet: arm64-osx, out: xnow-kbm-macos-arm64 }
           - { os: ubuntu-24.04, triplet: x64-linux, out: xnow-kbm-linux-x64 }
     name: xnow-kbm (${{ matrix.out }})
     runs-on: ${{ matrix.os }}
