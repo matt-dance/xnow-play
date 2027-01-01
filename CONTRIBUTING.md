@@ -1,17 +1,18 @@
 # Contributing to XNOW Play
 
-Thank you for helping. Reports from consoles and TVs other than an Xbox Series S are especially useful.
+Thank you for helping. Reports from consoles and TVs other than an Xbox Series S are especially useful. All
+participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Reporting a problem
 
-Open an issue with the build number, console model, TV refresh rate and whether VRR is on, what you did, what happened,
-and the end of `xnow.log`. The README explains where to find it. **Never attach `account.bin` or `session.bin`**: they
-hold your NVIDIA login.
+Open an issue with the release version or build number, console model, TV refresh rate and whether VRR/HDR is on, what
+you did, what happened, and the end of `xnow.log`. The README explains where to find it. **Never attach `account.bin`
+or `session.bin`**: they hold your NVIDIA login.
 
 ## Changing the code
 
-1. Build the core and run the tests on a Mac, as the README shows. No Windows machine is needed: GitHub Actions builds
-   the Xbox package for every push, including on your fork once you turn on Actions there.
+1. Build the core and run the tests on macOS or Linux, as the README shows. No Windows machine is needed: GitHub Actions
+   builds the Xbox package for every push, including on your fork once you turn on Actions there.
 2. Read the [development guide](docs/DEVELOPMENT.md), above all "Rules this code follows".
 3. Keep a pull request to one subject, say how you tested it, and name the console if you tried it on one.
 4. After changing the interface, look at the drawn screens in the `screens-<n>` download of your build.

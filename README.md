@@ -9,18 +9,18 @@ controller and low input delay. You need your own GeForce NOW account and a cons
 > It uses a Windows browser identity for WebRTC and a native Windows identity for NVST. NVIDIA may restrict
 > unofficial clients. You use it at your own account's risk.
 
-**Status: early testing.** The interface has been tried on Series S and X. Native streaming below 4K needs console testing.
+**Status: early testing.** The interface, HDR10, native NVST, and LAN keyboard & mouse support have been built and
+tested on Series S and desktop; broader Series X and TV testing is welcome.
 
 ## Install on the console
 
 1. Put the console in [Dev Mode](https://learn.microsoft.com/windows/uwp/xbox-apps/devkit-activation) and note the
    address Dev Home shows for remote access.
-2. Download `XNOW-Play-<n>` from the latest successful run under **Actions** and unzip it.
+2. Download the latest release from **Releases** (or, for bleeding-edge development builds, download `XNOW-Play-<n>`
+   from the latest successful run under **Actions** and unzip it).
 3. Open `https://<console address>:11443` in a browser, choose **Add** on the Home page, select
-   `XNOW-Play.msix`, then add the `VCLibs` file as a dependency.
-4. Start **XNOW Play** from Dev Home. A newer build installs over the old one and keeps your sign-in.
-
-Builds up to 20 were a separate app called OpenNOW. Remove that one and sign in to XNOW Play once.
+   `XNOW-Play.msix`, then add the `VCLibs` file (`Microsoft.VCLibs.x64.14.00.appx`) as a dependency.
+4. Start **XNOW Play** from Dev Home. Newer builds install over the old one and keep your sign-in.
 
 ## Controls
 
@@ -28,18 +28,19 @@ Builds up to 20 were a separate app called OpenNOW. Remove that one and sign in 
 | --- | --- |
 | D-pad or left stick | Move; hold to keep moving |
 | A / B | Play or select / back |
-| LB / RB | Switch between My games, All games, Search and Settings |
+| LB / RB | Switch between My Favorites, My Library, All Games, Search and Settings |
 | LT / RT | Previous / next page of games |
-| X / Y | Details of the selected game / Search |
+| X / Y | Game details (including store picker for multi-store titles) / Search |
 | View / Menu | Account and sign-out / Settings |
 
 | Button | While playing |
 | --- | --- |
-| Tap View + Menu | Quick Menu: delay, frame rate, statistics, Display sync, end the game |
+| Tap View + Menu | Quick Menu: delay, frame rate, statistics, Display sync, Network KBM, end the game |
 | Hold View + Menu (1.5 s) | End the game and the cloud session |
 
-Everything else goes to the game. While the Quick Menu is open, the game sees a controller at rest. Games can be
-started while covers load. Covers come from NVIDIA's image host and are requested without your credentials.
+Everything else goes to the game. While the Quick Menu is open, the game sees a controller at rest. Search uses the
+native Xbox on-screen keyboard. Games can be started while covers load; covers come from NVIDIA's image host and are
+requested without your credentials.
 
 ## Settings
 
@@ -52,10 +53,11 @@ Changes are saved at once. Picture settings apply to the next game you start, th
 | Frame rate | 30, 60, 120 FPS |
 | Maximum bitrate | 5 to 100 Mb/s |
 | Video codec | Automatic, H.264 (up to 1080p60), HEVC |
+| HDR | Automatic, On, Off (HDR10 over HEVC when supported by your TV and plan) |
 | Connection | Automatic (NVIDIA's native connection first, WebRTC if it cannot start) or WebRTC only |
 | Data center | Automatic, or any NVIDIA offers your account, with measured delay |
 | Display sync | VSync, VSync at 120 Hz, VRR |
-| Network KBM | Off / On: encrypted local-network UDP bridge for a computer's keyboard & mouse (`xnow-kbm`, 4-digit PIN) |
+| Network KBM | Off / On: encrypted local-network UDP bridge for a computer's keyboard & mouse (`xnow-kbm`, 4-digit PIN; press `X` to rotate PIN) |
 | Also | Stream statistics, menu sounds, stick dead zone, vibration |
 
 **To test 4K120**, select **3840 x 2160**, then **120 FPS** with **Automatic (HEVC)**. This sets a
@@ -82,13 +84,32 @@ can show at most 60 distinct frames per second.
 **Logs:** in Device Portal, open File Explorer > LocalAppData > XNOW > LocalState > `xnow.log`.
 The preceding three runs are kept as `xnow.log.prev`, `xnow.log.prev2` and `xnow.log.prev3`. Logs leave out tokens, session IDs and addresses.
 
-## Try the core on a Mac
+## Keyboard & mouse (`xnow-kbm`)
 
-`xnow-cli` runs the same sign-in, launch and transport code and saves the received video.
+You can forward a PC, Mac, or Linux machine's keyboard and mouse to XNOW Play over your local network with
+ChaCha20-Poly1305 authenticated encryption:
+
+1. Turn **Network KBM** **On** in XNOW Play's Settings or Quick Menu, and note the 4-digit PIN (press `X` on the row to rotate it).
+2. Download `xnow-kbm` for your OS from **Releases** (or build it from source below) and run it on the same LAN:
+
+```sh
+xnow-kbm                        # auto-discovers Xbox on UDP 47999 and prompts for the PIN
+xnow-kbm --host 192.168.1.50    # skip discovery and connect directly
+xnow-kbm --ping                 # measure encrypted LAN round-trip delay and exit
+```
+
+- **Release capture & quit:** press **Right-Ctrl + Esc** on Windows/Linux, or **Control + Option + Esc** on macOS.
+- **Permissions:** macOS requires granting Accessibility permission to your terminal under
+  *System Settings > Privacy & Security > Accessibility*; Linux reads `/dev/input/event*` via `evdev` (add your user to
+  the `input` group).
+
+## Build and try the core on macOS or Linux
+
+`xnow-cli` runs the same sign-in, launch and transport code and saves the received video. `xnow-kbm` is built alongside it.
 
 ```sh
 git clone https://github.com/microsoft/vcpkg .vcpkg && .vcpkg/bootstrap-vcpkg.sh -disableMetrics
-brew install cmake ninja pkgconf
+brew install cmake ninja pkgconf   # on macOS; on Ubuntu/Debian use apt-get install cmake ninja-build pkg-config
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVCPKG_TARGET_TRIPLET=arm64-osx-release \
   -DCMAKE_TOOLCHAIN_FILE=.vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build build && ctest --test-dir build --output-on-failure
@@ -101,25 +122,32 @@ build/xnow-cli --engine webrtc         # or auto, the default
 ffplay state/video.hevc
 ```
 
+On Linux, pass `-DVCPKG_TARGET_TRIPLET=x64-linux` (or `arm64-linux`). To build only `xnow-kbm` without the streaming
+dependencies, pass `-DXNOW_KBM_ONLY=ON` (requires only Mbed TLS).
+
 Every `--game` run starts a real cloud session. NVIDIA refuses starts for a while after several in a few
 minutes, so leave time between runs.
 
-On a Mac the login is a plain file, `state/account.bin`, that only you can read. On Xbox it is encrypted with DPAPI.
+On desktop the login is a plain file, `state/account.bin`, that only you can read (`0600`). On Xbox it is encrypted with DPAPI.
 
 ## Layout
 
 - `core/src`, `core/libpeer`: sign-in, catalog, sessions, signaling and WebRTC, from
-  [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) at `403a630`. The initial WebRTC import is in `efbc5b2`. The native NVST
-  files (`classic_*`) and tests were added later from the same upstream revision. `app.cpp`, `platform.*`, `secure_store.*` and
-  `stream/media.*` are new here. The code keeps the `opennow` namespace so it stays easy to compare with OpenNOW.
+  [OpenNOW-PS5](https://github.com/OpenCloudGaming/OpenNOW-PS5) at `403a630`. The initial WebRTC import is in `cb6344b`.
+  The native NVST files (`classic_*`) and tests were added later from the same upstream revision. `app.cpp`,
+  `platform.*`, `secure_store.*`, `input/lan_input.*` and `stream/media.*` are new here. The code keeps the `opennow`
+  namespace so it stays easy to compare with OpenNOW.
 - `core/compat/win`: small stand-ins for the POSIX headers.
-- `xbox`: the UWP app (Direct3D 11, FFmpeg D3D11VA, XAudio2).
+- `xbox`: the UWP app (Direct3D 11, Direct2D, FFmpeg D3D11VA, XAudio2, native Xbox keyboard).
+- `cli`: desktop CLI test client (`xnow-cli`).
+- `tools`: companion desktop tools (`xnow-kbm` encrypted LAN keyboard & mouse sender).
 - `vcpkg-overlays/ffmpeg`: from [moonlight-xbox](https://github.com/TheElixZammuto/moonlight-xbox), whose decoder
   setup this app follows.
 
 ## Known limits
 
-- SDR and stereo only. WebRTC goes up to 1440p120. The native connection does not work at 1080p120.
+- Stereo audio only (no surround sound yet). HDR10 requires HEVC and an HDR10 TV.
+- WebRTC goes up to 1440p120. The native connection (NVST) does not work at 1080p120.
 - Keyboard and mouse work over the encrypted local-network bridge (`Network KBM` + `xnow-kbm`); direct USB mouse capture on Xbox is not wired yet.
 - One controller.
 - Plans whose queue shows ads cannot start a game, because the app does not play them.
@@ -128,8 +156,8 @@ On a Mac the login is a plain file, `state/account.bin`, that only you can read.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [development guide](docs/DEVELOPMENT.md). Report security problems as
-described in [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and the
+[development guide](docs/DEVELOPMENT.md). Report security problems as described in [SECURITY.md](SECURITY.md).
 
 ## Credits and license
 

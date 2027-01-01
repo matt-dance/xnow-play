@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Writes the placeholder tile images: a green play triangle on a dark square. Standard library only."""
 import struct, sys, zlib
 from pathlib import Path

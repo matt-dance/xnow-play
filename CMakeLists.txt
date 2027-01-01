@@ -5,12 +5,49 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(XNOW_KBM_ONLY "Build only the xnow-kbm LAN keyboard & mouse sender (requires only Mbed TLS)" OFF)
+
+find_package(Threads REQUIRED)
+if(XNOW_KBM_ONLY)
+    find_package(MbedTLS CONFIG QUIET)
+    if(NOT TARGET MbedTLS::mbedcrypto)
+        find_path(MBEDTLS_INCLUDE_DIR mbedtls/chachapoly.h REQUIRED)
+        find_library(MBEDCRYPTO_LIBRARY mbedcrypto REQUIRED)
+        add_library(MbedTLS::mbedcrypto UNKNOWN IMPORTED)
+        set_target_properties(MbedTLS::mbedcrypto PROPERTIES
+            IMPORTED_LOCATION "${MBEDCRYPTO_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${MBEDTLS_INCLUDE_DIR}")
+    endif()
+    add_executable(xnow-kbm
+        tools/xnow_kbm.cpp
+        core/src/input/lan_input.cpp
+        core/src/platform.cpp
+        core/src/random.cpp
+        core/libpeer/socket.c
+        core/libpeer/address.c)
+    target_include_directories(xnow-kbm PRIVATE core/src core/libpeer)
+    target_compile_definitions(xnow-kbm PRIVATE LOG_LEVEL=1 LOG_REDIRECT=1)
+    target_link_libraries(xnow-kbm PRIVATE MbedTLS::mbedcrypto Threads::Threads)
+    if(WIN32)
+        target_include_directories(xnow-kbm BEFORE PRIVATE core/compat/win)
+        target_compile_definitions(xnow-kbm PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
+            _WIN32_WINNT=0x0A00 WINVER=0x0A00 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS)
+        target_link_libraries(xnow-kbm PRIVATE ws2_32 bcrypt user32)
+    elseif(APPLE)
+        target_link_libraries(xnow-kbm PRIVATE "-framework ApplicationServices" "-framework CoreFoundation")
+    endif()
+    if(MSVC)
+        target_compile_definitions(xnow-kbm PRIVATE __ORDER_LITTLE_ENDIAN__=1234 __ORDER_BIG_ENDIAN__=4321 __BYTE_ORDER__=1234)
+        target_compile_options(xnow-kbm PRIVATE /utf-8 /Zc:__cplusplus /EHsc)
+    endif()
+    return()
+endif()
+
 find_package(CURL REQUIRED)
 find_package(MbedTLS CONFIG REQUIRED)
 find_package(libSRTP CONFIG REQUIRED)
 find_package(unofficial-usrsctp CONFIG REQUIRED)
 find_package(Opus CONFIG REQUIRED)
-find_package(Threads REQUIRED)
 
 file(GLOB PEER_SOURCES CONFIGURE_DEPENDS core/libpeer/*.c)
 add_library(core STATIC

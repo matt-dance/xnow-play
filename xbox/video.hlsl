@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // NV12 / P010 decoder surface to RGB, plus SDR-to-HDR10 PQ overlay composition.
 cbuffer Convert : register(b0) {
     float4 rowR, rowG, rowB;   // xyz: YUV weights, w: offset

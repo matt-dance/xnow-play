@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Generates the 8 UI/UX sound cues (Monolith Tactile) as 48 kHz 16-bit stereo WAVs in xbox/Assets/Sounds/."""
 import math
 import os

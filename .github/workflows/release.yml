@@ -1,0 +1,260 @@
+name: release
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  core-tests:
+    name: core-tests & xnow-kbm (windows-x64)
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults: { run: { shell: pwsh } }
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-cache
+      VCPKG_DISABLE_METRICS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare vcpkg at the manifest's baseline
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          $baseline = (Get-Content vcpkg.json | ConvertFrom-Json).'builtin-baseline'
+          git -C $env:VCPKG_INSTALLATION_ROOT fetch -q origin $baseline
+          git -C $env:VCPKG_INSTALLATION_ROOT checkout -q -f $baseline
+          & "$env:VCPKG_INSTALLATION_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-x64-windows-check-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
+          restore-keys: vcpkg-x64-windows-check-
+      - name: Install dependencies
+        id: dependencies
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows-check --overlay-triplets=triplets --x-install-root=vcpkg_installed
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/cache/save@v4
+        if: always() && steps.dependencies.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: .vcpkg-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Configure, build, and test
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-check "-DVCPKG_OVERLAY_TRIPLETS=$PWD/triplets" `
+            -DVCPKG_MANIFEST_INSTALL=OFF "-DVCPKG_INSTALLED_DIR=$PWD/vcpkg_installed"
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE) { exit 1 }
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          Copy-Item build\Release\xnow-kbm.exe release-assets\xnow-kbm-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-kbm-windows
+          path: release-assets/xnow-kbm-windows-x64.exe
+          if-no-files-found: error
+
+  xbox:
+    name: xbox package
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults: { run: { shell: pwsh } }
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-cache
+      VCPKG_DISABLE_METRICS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute MSIX package version
+        id: ver
+        run: |
+          $tag = '${{ github.ref_name }}'
+          if ($tag -match '^v(\d+)\.(\d+)\.(\d+)') {
+            $appx = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+          } else {
+            $appx = "0.0.${{ github.run_number }}.0"
+          }
+          "appx=$appx" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Using APPX_VERSION=$appx"
+      - name: Prepare vcpkg at the manifest's baseline
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          $baseline = (Get-Content vcpkg.json | ConvertFrom-Json).'builtin-baseline'
+          git -C $env:VCPKG_INSTALLATION_ROOT fetch -q origin $baseline
+          git -C $env:VCPKG_INSTALLATION_ROOT checkout -q -f $baseline
+          & "$env:VCPKG_INSTALLATION_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-x64-uwp-release-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/**', 'triplets/**') }}
+          restore-keys: vcpkg-x64-uwp-release-
+      - name: Install dependencies
+        id: dependencies
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-uwp-release --overlay-triplets=triplets --x-install-root=vcpkg_installed
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/cache/save@v4
+        if: always() && steps.dependencies.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: .vcpkg-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Build and verify Xbox package
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_SYSTEM_NAME=WindowsStore -DCMAKE_SYSTEM_VERSION=10.0.26100.0 `
+            -DCMAKE_VS_WINDOWS_TARGET_PLATFORM_MIN_VERSION=10.0.17763.0 `
+            "-DAPPX_VERSION=${{ steps.ver.outputs.appx }}" `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-uwp-release "-DVCPKG_OVERLAY_TRIPLETS=$PWD/triplets" `
+            -DVCPKG_MANIFEST_INSTALL=OFF "-DVCPKG_INSTALLED_DIR=$PWD/vcpkg_installed"
+          if ($LASTEXITCODE) { exit 1 }
+          # Dev Mode consoles accept any self-signed certificate matching the manifest's publisher.
+          $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=XNOW' -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}')
+          $password = [guid]::NewGuid().ToString()
+          Export-PfxCertificate -Cert $cert -FilePath "$env:RUNNER_TEMP\release.pfx" -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          cmake --build build --config Release --parallel -- /p:GenerateAppxPackageOnBuild=true /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxBundle=Never `
+            "/p:AppxPackageDir=$PWD\out\" /p:AppxPackageSigningEnabled=true "/p:PackageCertificateKeyFile=$env:RUNNER_TEMP\release.pfx" "/p:PackageCertificatePassword=$password"
+          if ($LASTEXITCODE) { exit 1 }
+          Remove-Item "$env:RUNNER_TEMP\release.pfx"
+          $package = Get-ChildItem out -Recurse -Include *.msix, *.appx | Where-Object FullName -notmatch '\\Dependencies\\' | Select-Object -First 1
+          if (!$package) { throw 'No package was produced' }
+          Add-Type -A System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($package.FullName)
+          $names = $zip.Entries.FullName
+          foreach ($need in 'XNOW.exe', 'cacert.pem', 'LICENSES.txt', 'AppxManifest.xml', 'AppxSignature.p7x') {
+            if ($names -notcontains $need) { throw "Package is missing $need" }
+          }
+          $manifest = [IO.StreamReader]::new($zip.GetEntry('AppxManifest.xml').Open()).ReadToEnd()
+          $zip.Dispose()
+          if ($manifest -notmatch 'MinVersion="10\.0\.17763\.0"') { throw 'The build raised the minimum system version' }
+          if ($manifest -notmatch '<Identity Name="XNOW" Publisher="CN=XNOW"') { throw 'The package identity changed' }
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          Copy-Item $package.FullName release-assets\XNOW-Play.msix
+          Get-ChildItem out -Recurse -Include *VCLibs*.appx, *VCLibs*.msix | Where-Object FullName -match '\\x64\\' | Copy-Item -Destination release-assets
+          Copy-Item build\xbox\XNOW.map release-assets\XNOW.map
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-xbox
+          path: release-assets
+          if-no-files-found: error
+
+  kbm-unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-14, triplet: arm64-osx, out: xnow-kbm-macos-arm64 }
+          - { os: ubuntu-24.04, triplet: x64-linux, out: xnow-kbm-linux-x64 }
+    name: xnow-kbm (${{ matrix.out }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
+      VCPKG_DISABLE_METRICS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update && sudo apt-get install -y ninja-build pkg-config
+          else
+            brew install ninja
+          fi
+      - name: Prepare vcpkg at the manifest's baseline
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          VCPKG_ROOT="${VCPKG_INSTALLATION_ROOT:-}"
+          if [ -z "$VCPKG_ROOT" ] || [ ! -d "$VCPKG_ROOT/.git" ]; then
+            VCPKG_ROOT="$RUNNER_TEMP/vcpkg"
+            git clone --filter=blob:none https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
+          fi
+          echo "VCPKG_ROOT=$VCPKG_ROOT" >> "$GITHUB_ENV"
+          baseline=$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')
+          git -C "$VCPKG_ROOT" fetch -q origin "$baseline"
+          git -C "$VCPKG_ROOT" checkout -q -f "$baseline"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-kbm-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-overlays/mbedtls/**') }}
+          restore-keys: vcpkg-kbm-${{ matrix.triplet }}-
+      - name: Install static Mbed TLS
+        id: dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/kbm-manifest"
+          python3 -c '
+          import json, os
+          base = json.load(open("vcpkg.json"))["builtin-baseline"]
+          m = {"name": "xnow-kbm", "version-string": "0.1.0", "builtin-baseline": base, "dependencies": ["mbedtls"]}
+          open(os.path.join(os.environ["RUNNER_TEMP"], "kbm-manifest", "vcpkg.json"), "w").write(json.dumps(m))
+          '
+          "$VCPKG_ROOT/vcpkg" install --triplet "${{ matrix.triplet }}" \
+            --x-manifest-root="$RUNNER_TEMP/kbm-manifest" \
+            --overlay-ports="$GITHUB_WORKSPACE/vcpkg-overlays" \
+            --x-install-root="$GITHUB_WORKSPACE/vcpkg_installed"
+      - uses: actions/cache/save@v4
+        if: always() && steps.dependencies.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: .vcpkg-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Build xnow-kbm
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXNOW_KBM_ONLY=ON \
+            "-DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} \
+            -DVCPKG_MANIFEST_INSTALL=OFF "-DVCPKG_INSTALLED_DIR=$PWD/vcpkg_installed"
+          cmake --build build --parallel
+          mkdir -p release-assets
+          cp build/xnow-kbm "release-assets/${{ matrix.out }}"
+          chmod +x "release-assets/${{ matrix.out }}"
+          ./release-assets/${{ matrix.out }} --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.out }}
+          path: release-assets/${{ matrix.out }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [core-tests, xbox, kbm-unix]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          ls -lh
+          sha256sum XNOW-Play.msix Microsoft.VCLibs*.appx xnow-kbm-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create "$TAG" \
+            dist/XNOW-Play.msix \
+            dist/Microsoft.VCLibs*.appx \
+            dist/xnow-kbm-windows-x64.exe \
+            dist/xnow-kbm-macos-arm64 \
+            dist/xnow-kbm-linux-x64 \
+            dist/SHA256SUMS.txt \
+            --title "XNOW Play $TAG" \
+            --generate-notes \
+            $PRERELEASE_FLAG

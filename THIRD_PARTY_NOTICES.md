@@ -18,7 +18,7 @@ libraries from vcpkg, in `LICENSES.txt`.
 | [moonlight-xbox](https://github.com/TheElixZammuto/moonlight-xbox) | GPL-3.0 | `vcpkg-overlays/ffmpeg`; the frame pool setup in `xbox/video_decoder.cpp` |
 | [vcpkg](https://github.com/microsoft/vcpkg), Microsoft | MIT | The port files in `vcpkg-overlays` |
 
-The first commit holds the files from OpenNOW-PS5 unmodified. `git diff efbc5b2 -- core` shows every change since.
+The first commit holds the files from OpenNOW-PS5 unmodified. `git diff cb6344b -- core` shows every change since.
 
 ## Libraries linked into the app
 

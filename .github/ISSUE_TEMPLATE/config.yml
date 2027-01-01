@@ -1,1 +1,6 @@
 blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/matt-dance/xnow-play/security/advisories/new
+    about: Please report security issues privately (never paste real tokens or account files in public issues).
+

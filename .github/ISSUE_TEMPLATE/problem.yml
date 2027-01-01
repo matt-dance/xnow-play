@@ -7,15 +7,15 @@ body:
       value: "Do not attach `account.bin` or `session.bin`. They hold your NVIDIA login."
   - type: input
     id: build
-    attributes: { label: Build number, placeholder: "21" }
+    attributes: { label: Release version or build number, placeholder: "v0.1.0 or build 45" }
     validations: { required: true }
   - type: dropdown
     id: console
-    attributes: { label: Console, options: [Xbox Series S, Xbox Series X, Other, Desktop test tool] }
+    attributes: { label: Console or tool, options: [Xbox Series S, Xbox Series X, Other console, xnow-kbm (LAN keyboard & mouse sender), xnow-cli (desktop test tool)] }
     validations: { required: true }
   - type: input
     id: display
-    attributes: { label: TV and settings, placeholder: "120 Hz, VRR on, 1440p at 120 FPS, HEVC, Display sync: VSync" }
+    attributes: { label: TV and settings, placeholder: "120 Hz, VRR on, HDR10, 1440p at 120 FPS, HEVC, Display sync: VSync" }
   - type: textarea
     id: what
     attributes: { label: "What did you do, and what happened?", description: "Name the game if it happened in one." }
