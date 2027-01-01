@@ -27,7 +27,7 @@ jobs:
           git -C $env:VCPKG_INSTALLATION_ROOT fetch -q origin $baseline
           git -C $env:VCPKG_INSTALLATION_ROOT checkout -q -f $baseline
           & "$env:VCPKG_INSTALLATION_ROOT\bootstrap-vcpkg.bat" -disableMetrics
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: cache
         with:
           path: .vcpkg-cache
@@ -38,7 +38,7 @@ jobs:
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows-check --overlay-triplets=triplets --x-install-root=vcpkg_installed
           if ($LASTEXITCODE) { exit 1 }
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always() && steps.dependencies.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
         with:
           path: .vcpkg-cache
@@ -90,7 +90,7 @@ jobs:
           git -C $env:VCPKG_INSTALLATION_ROOT fetch -q origin $baseline
           git -C $env:VCPKG_INSTALLATION_ROOT checkout -q -f $baseline
           & "$env:VCPKG_INSTALLATION_ROOT\bootstrap-vcpkg.bat" -disableMetrics
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: cache
         with:
           path: .vcpkg-cache
@@ -101,7 +101,7 @@ jobs:
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-uwp-release --overlay-triplets=triplets --x-install-root=vcpkg_installed
           if ($LASTEXITCODE) { exit 1 }
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always() && steps.dependencies.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
         with:
           path: .vcpkg-cache
@@ -181,7 +181,7 @@ jobs:
           git -C "$VCPKG_ROOT" fetch -q origin "$baseline"
           git -C "$VCPKG_ROOT" checkout -q -f "$baseline"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: cache
         with:
           path: .vcpkg-cache
@@ -201,7 +201,7 @@ jobs:
             --x-manifest-root="$RUNNER_TEMP/kbm-manifest" \
             --overlay-ports="$GITHUB_WORKSPACE/vcpkg-overlays" \
             --x-install-root="$GITHUB_WORKSPACE/vcpkg_installed"
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always() && steps.dependencies.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
         with:
           path: .vcpkg-cache

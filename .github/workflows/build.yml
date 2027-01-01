@@ -33,7 +33,7 @@ jobs:
           git -C $env:VCPKG_INSTALLATION_ROOT fetch -q origin $baseline
           git -C $env:VCPKG_INSTALLATION_ROOT checkout -q -f $baseline
           & "$env:VCPKG_INSTALLATION_ROOT\bootstrap-vcpkg.bat" -disableMetrics
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: cache
         with:
           path: .vcpkg-cache
@@ -44,7 +44,7 @@ jobs:
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet ${{ matrix.triplet }} --overlay-triplets=triplets --x-install-root=vcpkg_installed
           if ($LASTEXITCODE) { Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\buildtrees\*\*-err.log","$env:VCPKG_INSTALLATION_ROOT\buildtrees\*\*-out.log" | Where-Object Length -gt 0 | Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "==== $_"; Get-Content $_ -Tail 60 }; exit 1 }
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always() && steps.dependencies.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
         with:
           path: .vcpkg-cache
