@@ -56,7 +56,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           New-Item -ItemType Directory -Force release-assets | Out-Null
           Copy-Item build\Release\xnow-kbm.exe release-assets\xnow-kbm-windows-x64.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-kbm-windows
           path: release-assets/xnow-kbm-windows-x64.exe
@@ -140,7 +140,7 @@ jobs:
           Copy-Item $package.FullName release-assets\XNOW-Play.msix
           Get-ChildItem out -Recurse -Include *VCLibs*.appx, *VCLibs*.msix | Where-Object FullName -match '\\x64\\' | Copy-Item -Destination release-assets
           Copy-Item build\xbox\XNOW.map release-assets\XNOW.map
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-xbox
           path: release-assets
@@ -217,7 +217,7 @@ jobs:
           cp build/xnow-kbm "release-assets/${{ matrix.out }}"
           chmod +x "release-assets/${{ matrix.out }}"
           ./release-assets/${{ matrix.out }} --help
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.out }}
           path: release-assets/${{ matrix.out }}
