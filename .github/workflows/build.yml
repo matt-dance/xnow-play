@@ -92,19 +92,19 @@ jobs:
           New-Item -ItemType Directory upload | Out-Null
           Copy-Item $package.FullName upload\XNOW-Play.msix
           Get-ChildItem out -Recurse -Include *VCLibs*.appx, *VCLibs*.msix | Where-Object FullName -match '\\x64\\' | Copy-Item -Destination upload
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.name == 'core-tests' && !cancelled()
         with:
           name: screens-${{ github.run_number }}
           path: screens
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.name == 'xbox'
         with:
           name: XNOW-Play-${{ github.run_number }}
           path: upload
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.name == 'xbox'
         with:
           name: XNOW-map-${{ github.run_number }}
